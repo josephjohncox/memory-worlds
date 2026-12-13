@@ -560,6 +560,8 @@ def _generated(config: SetupConfig, state: dict) -> dict[str, bytes]:
         profile = _profile(config.url, resource["token_file"], resource=resource, mounts=selected)
         if kind == "personal":
             profile["writeScope"] = profile["readScopes"][0]
+            if config.curation is not None and config.curation.mode == "rules":
+                profile["curationSuggestions"] = True
         if config.pi_profiles:
             result[f"pi-{kind}.json"] = _json(profile)
         if config.mcp_profiles:

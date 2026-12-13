@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from memory_worlds.api import create_app
 from memory_worlds.curation import (
+    CurationCandidate,
     CurationService,
     CurationSettings,
     classify_rules,
@@ -37,12 +39,19 @@ PROJECT = "Remember for project @memory-worlds: The API binds loopback only."
 AGENT = "Remember for agent @editor: This agent keeps private notes."
 
 
-def _service(mode="rules", provider=None, deadline=45, **pins):
+def _service(mode: Literal["rules", "ollama"] | None = "rules", provider=None, deadline=45, **pins):
     settings = None if mode is None else CurationSettings(mode=mode, **pins)
     return CurationService(settings, provider=provider, deadline=deadline)
 
 
-def _world(tmp_path, *, mode="rules", provider=None, deadline=45, register=True):
+def _world(
+    tmp_path,
+    *,
+    mode: Literal["rules", "ollama"] | None = "rules",
+    provider=None,
+    deadline=45,
+    register=True,
+):
     store = MemoryStore(tmp_path)
     world, token = store.bootstrap("alice")
     owner = store.authenticate(token)
@@ -80,7 +89,7 @@ def _body(shared, world, texts, *, project_scope=None):
     candidates = [
         {"entry_id": f"entry-{index}", "text": text} for index, text in enumerate(texts, 1)
     ]
-    body = {
+    body: dict[str, Any] = {
         "exposed_scopes": [{"world_id": world.id, "scope_id": str(shared.id)}],
         "candidates": candidates,
     }
@@ -89,8 +98,9 @@ def _body(shared, world, texts, *, project_scope=None):
     return body
 
 
-def _cand(entry_id, text):
-    return type("C", (), {"entry_id": entry_id, "text": text})()
+def _cand(entry_id: str, text: str) -> CurationCandidate:
+    # Also exercise the rules against oversized input without request validation.
+    return CurationCandidate.model_construct(entry_id=entry_id, text=text)
 
 
 def _forbid_writes(monkeypatch, store):
@@ -362,11 +372,11 @@ def test_authorization_boundaries_do_not_classify(tmp_path):
 
 @pytest.mark.asyncio
 async def test_revocation_during_scoring_returns_no_excerpt(tmp_path):
+    provider, started, release = _slow_provider(NEEDLE)
     store, owner, token, world, shared, _notes, context, app, _service = _world(
         tmp_path,
-        provider=_slow_provider(NEEDLE),
+        provider=provider,
     )
-    started, release = _slow_provider.state
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         task = asyncio.create_task(
@@ -453,9 +463,7 @@ def _slow_provider(needle):
             }
         ).encode()
 
-    provider.state = (started, release)
-    _slow_provider.state = provider.state
-    return provider
+    return provider, started, release
 
 
 @pytest.mark.asyncio
@@ -473,8 +481,8 @@ async def test_cancellation_releases_the_single_slot(tmp_path):
     from memory_worlds.curation import CurationRequest
 
     request = CurationRequest(
-        exposed_scopes=[{"world_id": world.id, "scope_id": shared.id}],
-        candidates=[{"entry_id": "entry-1", "text": GLOBAL}],
+        exposed_scopes=[ScopeSelection(world_id=world.id, scope_id=shared.id)],
+        candidates=[CurationCandidate(entry_id="entry-1", text=GLOBAL)],
     )
     task = asyncio.create_task(service.suggest(store, _owner, context.id, request))
     await started.wait()
@@ -588,33 +596,47 @@ def test_gates_run_before_the_provider_and_unbound_names_stay_review(tmp_path):
         _ = owner
 
 
+class _OllamaServer(ThreadingHTTPServer):
+    def __init__(self, mode, models, content):
+        super().__init__(("127.0.0.1", 0), _Ollama)
+        self.mode = mode
+        self.models = models if models is not None else [{"name": "fixture-local"}]
+        self.content = content
+        self.events: list[tuple] = []
+
+
 class _Ollama(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, _format, *_args):
+    @property
+    def fixture(self) -> _OllamaServer:
+        assert isinstance(self.server, _OllamaServer)
+        return self.server
+
+    def log_message(self, format, *args):
         return
 
     def do_GET(self):
-        self.server.events.append(("GET", self.path, dict(self.headers)))
-        if self.server.mode == "redirect":
+        self.fixture.events.append(("GET", self.path, dict(self.headers)))
+        if self.fixture.mode == "redirect":
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:9/api/tags")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if self.server.mode == "huge":
+        if self.fixture.mode == "huge":
             payload = b"{" + b"x" * 300_000
-        elif self.server.mode == "duplicate":
+        elif self.fixture.mode == "duplicate":
             payload = b'{"models":[{"name":"fixture-local"}],"models":[{"name":"fixture-local"}]}'
         else:
-            payload = json.dumps({"models": self.server.models}).encode()
+            payload = json.dumps({"models": self.fixture.models}).encode()
         self._send(payload)
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length)
-        self.server.events.append(("POST", self.path, dict(self.headers), raw))
-        body = {"message": {"role": "assistant", "content": self.server.content}}
+        self.fixture.events.append(("POST", self.path, dict(self.headers), raw))
+        body = {"message": {"role": "assistant", "content": self.fixture.content}}
         payload = json.dumps(body).encode()
         self._send(payload)
 
@@ -627,11 +649,7 @@ class _Ollama(BaseHTTPRequestHandler):
 
 
 def _ollama(mode="ok", models=None, content='{"proposals":[]}'):
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Ollama)
-    server.mode = mode
-    server.models = models if models is not None else [{"name": "fixture-local"}]
-    server.content = content
-    server.events = []
+    server = _OllamaServer(mode, models, content)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server

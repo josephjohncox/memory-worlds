@@ -35,6 +35,9 @@ provider = "openai-compatible"
 model = "your-embedding-model"
 base_url = "http://127.0.0.1:9001/v1"
 batch_size = 1
+
+[curation]
+mode = "rules"
 ```
 
 For authenticated providers, add `api_key_file` to the relevant section.
@@ -57,19 +60,20 @@ shell or register a background service unless you request service installation.
 
 ### Suggestion review
 
-Suggestion review is off unless `[curation]` is present. Labels never write,
-publish, grant access, or choose a destination. Saving a suggestion remains a
-separate user action into the context's current private write scope.
+The wizard and setup examples select `rules` for the generated personal Pi profile.
+The local work and direct corporate profiles do not enable suggestions. Omit
+`[curation]` to leave suggestion review off. Only an explicit user action saves
+a suggestion to the current private write scope.
 
 ```toml
 [curation]
 mode = "rules"
 ```
 
-`rules` labels only explicit markers: `Remember globally:`,
-`Remember for project @alias:`, `Remember for agent @alias:`, and
-`Review for memory:`. Hedged, sensitive, secret, opted-out, and instructional
-text is omitted. `ollama` instead calls one explicit local model:
+`rules` recognizes explicit markers and common cues for lasting preferences,
+decisions, corrections, and procedures. See the [Pi examples](pi.md#review-only-curation-suggestions).
+`ollama` uses a configured local model instead. It also requires an explicit
+Pi profile opt-in and is not an install default:
 
 ```toml
 [curation]

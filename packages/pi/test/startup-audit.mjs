@@ -191,7 +191,7 @@ async function failureTrial(kind) {
     const tokenPath = join(directory, "agent.token"), configPath = join(directory, "memory-worlds.json"), providerPath = join(directory, "stub-provider.mjs");
     const aliases = { world_id: "@personal", scope_id: "@notes" };
     await writeFile(tokenPath, token, { mode: 0o600 });
-    await writeFile(configPath, JSON.stringify({ url, tokenFile: tokenPath, readScopes: [aliases], writeScope: aliases, agent: "@architect" }));
+    await writeFile(configPath, JSON.stringify({ url, tokenFile: tokenPath, readScopes: [aliases], writeScope: aliases, agent: "@architect", curationSuggestions: true }));
     await mkdir(join(directory, "agent"), { mode: 0o700 });
     await writeFile(join(directory, "agent/auth.json"), JSON.stringify({ "audit-stub": { type: "api_key", key: "audit-credential" } }), { mode: 0o600 });
     // A local stub provider through Pi's public provider API; no model endpoint is contacted.
@@ -227,14 +227,15 @@ export default function(pi) {
     assert(!statuses().some(text => text.includes("memory: online")), `${kind}: startup must not claim a connection`);
     assert(!notices().some(event => event.notifyType === "error") && !client.events.some(event => event.type === "extension_error"), `${kind}: startup failed`);
 
-    // An ordinary prompt through the stub model, outside any /memory command.
+    // An ordinary prompt through the stub model, with personal suggestions on.
     const before = settled();
     const prompted = await client.send({ type: "prompt", message: "Ordinary synthetic question about the weather." });
     assert.equal(prompted.success, true, prompted.error);
     assert.notEqual(prompted.data?.disposition, "handled", "The probe must run a model turn");
     await until(() => settled() > before, "the ordinary stub-model turn to settle");
     assert(JSON.stringify(client.events).includes("Synthetic stub reply."), `${kind}: the stub model did not answer`);
-    assert.equal(requests.length, 0, `${kind}: an ordinary turn made a daemon request`);
+    assert.equal(requests.length, 0, `${kind}: an ordinary turn made a daemon request with suggestions enabled`);
+    assert(statuses().every(text => !text.includes("memory: connecting")), `${kind}: an ordinary turn attempted to connect`);
     assert(!notices().some(event => event.notifyType === "error"), `${kind}: an ordinary turn reported a memory error`);
 
     // First explicit use fails while the daemon is down; the same Pi stays usable.

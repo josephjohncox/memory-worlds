@@ -206,7 +206,8 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     else if (state.captureScopeKey && (state.exposedScopes ?? []).some(key => !(state!.captureSafeScopeKeys ?? [state!.captureScopeKey]).includes(key))) mixed = " • private scope exposure";
     const sharingState = chatSharing?.summary();
     const sharing = ` • sharing ${sharingState?.mode ?? "private"}${sharingState?.status === "paused" ? " paused" : ""}`;
-    ctx.ui.setStatus("memory-worlds", cleanTerminal(`memory: ${connectivity} • ${capture}${mixed}${sharing}`));
+    const suggestions = config?.curationSuggestions && curation.count ? ` • suggestions: ${curation.count}` : "";
+    ctx.ui.setStatus("memory-worlds", cleanTerminal(`memory: ${connectivity} • ${capture}${mixed}${sharing}${suggestions}`));
   };
   /** With `strict`, a transport or server failure is rethrown instead of being read as a denial. */
   const verifyFlow = async (ctx: { signal?: AbortSignal }, extra: string[] = [], strict = false, { client, state } = ready()): Promise<boolean> => {
@@ -530,6 +531,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
 
   const curation: CurationSuggestions = new CurationSuggestions({
     config: () => config, state: () => state, client: () => client, epoch: () => epoch, exposureUnknown: () => exposureUnknown, signal,
+    updated: paint,
     connect: (ctx, abort) => connect(ctx, abort),
     intent: (ctx, write, episode) => immutableCapture(ctx, { id: write.world_id, selectedScope: write }, episode),
   });
@@ -943,13 +945,13 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
         }
         if (command === "suggestions") {
           const held = await curation.list(ctx);
-          operation.throwIfAborted();
+          operation.throwIfAborted(); paint(ctx);
           ctx.ui.notify(cleanTerminal(held.length ? `Held suggestions (nothing saved; /memory remember ID saves one to the private target):\n${held.map(item => `${item.id} [${item.label}] ${item.excerpt}`).join("\n")}` : "No held suggestions. Nothing was saved."), "info"); return;
         }
         if (command === "remember") {
           if (rest.length !== 1) throw new CommandError("remember requires an ID from /memory suggestions");
           const saved = await curation.remember(ctx, rest[0]!);
-          operation.throwIfAborted();
+          operation.throwIfAborted(); paint(ctx);
           ctx.ui.notify(`Saved the selected excerpt as private episode ${saved.receipt.episode.id} in ${saved.write.world_id}. Labels are recall metadata only; nothing was published.`, "info"); return;
         }
         if (command === "search") {

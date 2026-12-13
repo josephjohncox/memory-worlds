@@ -144,7 +144,8 @@ export default function(pi) {
   assert.equal(discoveryNotices.length, 2);
   for (const notice of discoveryNotices) assert.deepEqual(JSON.parse(notice.message), discovered);
   assert.deepEqual((await command({ type: "get_entries" })).data.entries, beforeDiscovery, "Discovery must leave the native session's memory bindings and capture policy unchanged");
-  const note = "synthetic-curation-review-note";
+  const note = "Across my projects, keep synthetic-curation-review-note in UTC.";
+  const noteQuery = "synthetic-curation-review-note";
   const until = async (condition, description) => {
     for (let attempt = 0; attempt < 100; attempt++) {
       const value = await condition(); if (value) return value;
@@ -152,18 +153,19 @@ export default function(pi) {
     }
     throw new Error(`Timed out waiting for ${description}`);
   };
-  assert.equal((await command({ type: "prompt", message: `Remember globally: ${note}` })).success, true);
+  assert.equal((await command({ type: "prompt", message: note })).success, true);
   await until(() => messages.some(message => message.type === "agent_settled"), "Pi to settle before the classifier is released");
   await until(() => access(join(dir, "curation-started")).then(() => true, () => false), "the background classifier to start");
   assert.equal((await command({ type: "get_commands" })).success, true, "Pi serves RPC while the classifier is stuck");
-  assert((await client.searchScopes([selected], note, "source", 5)).results.length === 0, "settling the turn never writes memory");
+  assert((await client.searchScopes([selected], noteQuery, "source", 5)).results.length === 0, "settling the turn never writes memory");
   await writeFile(join(dir, "curation-release"), "");
   const suggestionId = await until(async () => {
     assert.equal((await command({ type: "prompt", message: "/memory suggestions" })).success, true);
     const lastNotice = messages.filter(message => message.type === "extension_ui_request" && message.method === "notify").at(-1);
-    return lastNotice?.message?.match(/^([A-Za-z0-9._:-]+) \[personal-global\] synthetic-curation-review-note$/m)?.[1];
+    const line = lastNotice?.message?.split("\n").find(line => line.endsWith(`[personal-global] ${note}`));
+    return line?.split(" ")[0];
   }, "a live, explicitly listed curation suggestion");
-  assert.equal((await client.searchScopes([selected], note, "source", 5)).results.length, 0);
+  assert.equal((await client.searchScopes([selected], noteQuery, "source", 5)).results.length, 0);
   assert.equal((await command({ type: "prompt", message: `/memory remember ${suggestionId}` })).success, true);
   const curated = (await client.episodes(selected, 5)).filter(episode => episode.source_id.startsWith("pi:curation:"));
   assert.equal(curated.length, 1);
@@ -284,7 +286,7 @@ export default function(pi) {
   assert(!JSON.stringify(entries).includes(note), "Approved notes must not enter a fresh prompt automatically");
   assert(!JSON.stringify(entries).includes(head) && !JSON.stringify(entries).includes(tail), "Recall never injects memory into a fresh prompt");
   const recallStart = messages.length;
-  assert.equal((await command({ type: "prompt", message: `/memory search ${note}` })).success, true);
+  assert.equal((await command({ type: "prompt", message: `/memory search ${noteQuery}` })).success, true);
   assert(messages.slice(recallStart).some(message => message.method === "notify" && message.message?.includes(note)), "Explicit source recall in a new chat must find the approved note");
   assert(messages.some(message => message.type === "extension_ui_request" && message.method === "notify" && message.message?.includes("real-service-bearing-evidence")), "Pi must render the source evidence returned by the actual API");
   assert((await run(`/memory search ${head}`)).includes(longId), "search finds the note after a session change");

@@ -34,8 +34,8 @@ must fail. See the [corpus, controls and interpretation](reference/qualification
 mise run qualify:curation -- --output /tmp/curation-rules.json
 ```
 
-The fixture scores deterministic marker rules only. It does not call a daemon or
-model and makes no claim about model accuracy. See
+The fixture scores deterministic suggestion rules on explicit markers and common
+language cues. It does not call a daemon or model. See
 [suggestion review](reference/qualification.md#suggestion-review).
 
 ## Isolated kind cluster and OIDC

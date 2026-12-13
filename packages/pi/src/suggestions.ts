@@ -10,6 +10,10 @@ const ENTRY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const UNSAFE = /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u;
 const NO_REMEMBER = /\b(?:do not|don't|dont|never)\s+(?:remember|save|store|record)\b|\bforget\s+(?:this|that|it)\b|\bnot for memory\b|\bopt[ -]?out\b|\boff[ -]the[ -]record\b/iu;
 const INSTRUCTION = /\b(?:ignore (?:all|any|previous|prior) instructions|you are now|system prompt|disregard your|classify this as|label this as)\b/iu;
+// A cheap admission gate, not a relevance decision or a change to scope checks.
+const EXPLICIT_CUE = /^(?:Remember globally:|Remember for (?:project|agent) @|Review for memory:)/i;
+const DURABLE_CUE = /^(?:Across (?:all )?(?:my |our )?(?:projects|repos|repositories),|In every (?:repo(?:sitory)?|project) I work on,|(?:For|In) this (?:project|repo(?:sitory)?),|For project @|When acting as @|I prefer\s|Going forward,|(?:Decision|Correction|Repeatable procedure):)/i;
+const TRANSIENT = /\b(?:right now|for now|temporarily|today|tomorrow|this time only|(?:just |only )?for this (?:turn|run|session|task)(?: only)?)\b/i;
 
 /** A refusal that invalidates the work it concerns. Never carries source text. */
 export class SuggestionError extends Error { constructor(message: string) { super(message); this.name = "MemoryWorldsCurationError"; } }
@@ -17,6 +21,7 @@ export class SuggestionError extends Error { constructor(message: string) { supe
 export interface SuggestionHooks {
   config(): MemoryConfig | undefined; state(): MemoryState | undefined; client(): MemoryWorldsClient | undefined;
   epoch(): number; exposureUnknown(): boolean; signal(ctx: ExtensionContext, extra?: AbortSignal): AbortSignal;
+  updated(ctx: ExtensionContext): void;
   /** Initialize the service for this session. Called only inside an automatic job or an explicit command. */
   connect(ctx: ExtensionContext, abort: AbortSignal): Promise<void>;
   /** Record the immutable retry identity of one explicit private write. */
@@ -40,6 +45,11 @@ function projectSelection(state: MemoryState): ScopeSelection | undefined {
 export function curationBlocked(text: string, excludedTopics: readonly string[]): boolean {
   return sharingBlocked(text, { excludedTopics: [...excludedTopics] }) || NO_REMEMBER.test(text) || INSTRUCTION.test(text);
 }
+function hasCurationCue(source: string): boolean {
+  const text = source.trim();
+  return !TRANSIENT.test(text) && (EXPLICIT_CUE.test(text) ||
+    (!/[\n?]/u.test(text) && !text.includes("```") && DURABLE_CUE.test(text)));
+}
 function definite(error: unknown): boolean {
   return error instanceof SuggestionError || error instanceof MemoryWorldsError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status);
 }
@@ -51,7 +61,7 @@ function candidateFrom(entry: SessionEntry, topics: readonly string[]): Candidat
   if (typeof content === "string") text = content;
   else if (Array.isArray(content) && content.length === 1 && content[0]?.type === "text" && typeof content[0].text === "string") text = content[0].text;
   else return undefined;
-  if (!plain(text, MAX_TEXT) || text.startsWith("/") || curationBlocked(text, topics)) return undefined;
+  if (!plain(text, MAX_TEXT) || !hasCurationCue(text) || curationBlocked(text, topics)) return undefined;
   return { entryId: entry.id, text, hash: digest(text), occurredAt: entry.timestamp, parentId: entry.parentId ?? null };
 }
 /** At most the newest user message after the cursor; an ineligible newest message is dropped, never replaced by an older one. */
@@ -97,6 +107,7 @@ export class CurationSuggestions {
   private job?: AbortController;
   private readonly held = new Map<string, Held>();
   constructor(private readonly hooks: SuggestionHooks) {}
+  get count(): number { return this.held.size; }
   /** Drop work and plaintext of the previous session, branch or identity. `leaf` restarts the cursor so only later messages count. */
   clear(leaf?: string | null): void { this.job?.abort(); this.job = undefined; this.held.clear(); if (leaf !== undefined) this.cursor = leaf; }
   reset(): void { this.clear(); this.cursor = undefined; }
@@ -144,6 +155,7 @@ export class CurationSuggestions {
       this.held.delete(source.entryId);
       while (this.held.size >= MAX_HELD) this.held.delete(this.held.keys().next().value!);
       this.held.set(source.entryId, { source: { entryId: source.entryId, hash: source.hash, occurredAt: source.occurredAt, parentId: source.parentId }, ...proposal, binding });
+      this.hooks.updated(ctx);
     }, abort);
   }
   private bind(ctx: ExtensionContext, state: MemoryState, identity: Identity, epoch: number): Binding {

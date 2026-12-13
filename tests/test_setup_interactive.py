@@ -18,6 +18,7 @@ from memory_worlds import setup_wizard
 from memory_worlds.errors import MemoryError
 from memory_worlds.setup_config import (
     CorporateSettings,
+    EmbeddingSettings,
     ProviderSettings,
     SetupConfig,
     config_bytes,
@@ -67,7 +68,7 @@ def corporate(monkeypatch, tmp_path):
         data_dir=tmp_path / "data",
         state_dir=tmp_path / "state",
         extraction=provider,
-        embedding=provider.model_dump(),
+        embedding=EmbeddingSettings.model_validate(provider.model_dump()),
         corporate=CorporateSettings(url=SERVICE, token_file=source, world_ids=["team"]),
     )
     state = {
@@ -320,6 +321,7 @@ def local_answers(tmp_path, *, authentication="none"):
         "1536",
         "yes",
         "no",
+        "",  # Use the default for personal Pi suggestions.
         "yes",
     ]
 
@@ -334,6 +336,8 @@ def test_local_wizard_creates_only_configuration_with_explicit_models(tmp_path):
     assert config.embedding.model == "explicit-embedding"
     assert config.port == 8787 and config.graph_port == 16379
     assert config.pi_profiles is True and config.mcp_profiles is False
+    assert config.curation is not None and config.curation.mode == "rules"
+    assert any("No model or automatic saving" in line for line in output)
     assert not config.data_dir.exists()
     assert not config.path("state.json").exists()
     assert not config.path("corporate.token").exists()
@@ -341,6 +345,20 @@ def test_local_wizard_creates_only_configuration_with_explicit_models(tmp_path):
         "capture" not in prompt.lower() and "publish" not in prompt.lower() for prompt in prompts
     )
     assert any("No daemon was initialized or started" in line for line in output)
+
+
+@pytest.mark.parametrize("pi_enabled", [True, False])
+def test_wizard_can_omit_personal_suggestions(tmp_path, pi_enabled):
+    values = local_answers(tmp_path)
+    if pi_enabled:
+        values[-2] = "no"
+    else:
+        values[-4] = "no"
+        del values[-2]
+    respond, prompts = answers(values)
+    config = setup.wizard(tmp_path / "setup.toml", input_fn=respond, output_fn=lambda _: None)
+    assert config.curation is None
+    assert any("Suggest private notes" in prompt for prompt in prompts) is pi_enabled
 
 
 def test_hidden_provider_key_is_private_and_not_in_configuration_or_output(tmp_path):
@@ -357,6 +375,7 @@ def test_hidden_provider_key_is_private_and_not_in_configuration_or_output(tmp_p
     config = setup.wizard(destination, input_fn=respond, secret_fn=secret, output_fn=output.append)
     key = config.extraction.api_key_file
     assert hidden == ["Extraction API key (hidden): "]
+    assert key is not None
     assert key.read_text() == "synthetic-provider-key\n"
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert "synthetic-provider-key" not in destination.read_text() + "\n".join(output)
@@ -425,7 +444,7 @@ def test_hybrid_wizard_selects_shared_catalog_before_saving_binding(
     output = []
     destination = tmp_path / "setup.toml"
     result = setup.wizard(destination, input_fn=respond, output_fn=output.append)
-    assert result.corporate.world_ids == expected
+    assert result.corporate is not None and result.corporate.world_ids == expected
     assert json.loads(result.path("corporate.json").read_bytes())["world_ids"] == expected
     assert load_config(destination) == result
     assert not any("Synthetic private" in line for line in output)
@@ -448,7 +467,7 @@ def test_hybrid_wizard_does_not_retain_staged_token_when_selection_is_invalid(co
 def test_custom_ports_and_optional_profile_choices_roundtrip(tmp_path):
     values = local_answers(tmp_path)
     values[6:8] = ["18787", "26379"]
-    values[-3:-1] = ["no", "yes"]
+    values[-4:-1] = ["no", "yes"]  # No Pi profile, so there is no suggestion prompt.
     respond, _ = answers(values)
     config = setup.wizard(tmp_path / "setup.toml", input_fn=respond, output_fn=lambda _: None)
     assert (config.url, config.graph_port) == ("http://127.0.0.1:18787", 26379)
@@ -826,7 +845,7 @@ def test_hybrid_device_review_names_oauth_session_audiences_and_conditional_file
     values = local_answers(tmp_path)
     values.pop()
     values[0] = "hybrid"
-    values[-2:] = ["no", "yes"]
+    values[-3:] = ["no", "yes"]  # No Pi profile, so there is no suggestion prompt.
     values += [
         SERVICE,
         "device",
@@ -963,7 +982,7 @@ raise AssertionError('The requested process-death boundary was not reached')
         output, input_fn=unexpected_question, secret_fn=secret, output_fn=messages.append
     )
     assert result == load_config(output)
-    assert result.corporate.world_ids == ["team"]
+    assert result.corporate is not None and result.corporate.world_ids == ["team"]
     assert result.path("extraction.key").read_text() == "synthetic-provider-key\n"
     binding = json.loads(result.path("corporate.json").read_bytes())
     assert binding["authority_id"] == AUTHORITY and binding["user_id"] == "alice"
@@ -1271,6 +1290,7 @@ def test_local_wizard_resumes_after_lost_file_publication_acknowledgement(
     result = setup.wizard(output, input_fn=no_prompt, secret_fn=no_prompt, output_fn=lambda _: None)
     assert load_config(output) == result
     assert not setup_wizard.intent_path(output).exists()
+    assert result.extraction.api_key_file is not None
     assert result.extraction.api_key_file.read_text() == "provider-key\n"
     assert not result.data_dir.exists()
 

@@ -86,12 +86,11 @@ Pi starts and chats normally without the memory service: session start makes no
 request and the status bar reads `memory: not connected`. The first explicit
 command or model tool call that needs the service connects once for that session,
 and a failed attempt is simply retried on your next explicit use, with no
-`/reload`. Automatic capture, retrieval, sharing and curation suggestions stay off
-unless you enable them.
+`/reload`. Automatic capture, retrieval and sharing stay off unless you enable them.
 
-Optional review-only suggestions (`"curationSuggestions": true`, loopback service and
-private `writeScope`) hold at most five proposals in memory without displaying,
-saving or injecting them. `/memory suggestions` lists them after a live check and
+Guided setup enables local suggestion rules in the personal Pi profile by default.
+Try `Across my projects, use UTC for timestamps.` The footer shows a count, not
+note contents. `/memory suggestions` lists excerpts after a live access check.
 `/memory remember ID` saves one excerpt to your private target. See the
 [Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#review-only-curation-suggestions).
 

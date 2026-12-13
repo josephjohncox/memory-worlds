@@ -20,6 +20,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import setup_wizard
+from .curation import CurationSettings
 from .errors import MemoryError
 from .login import device_login
 from .models import World, WorldKind
@@ -552,6 +553,11 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
         raise MemoryError("Embedding dimensions must be a positive integer") from error
     pi_profiles = choice("Generate native Pi profiles", ("yes", "no"), "yes") == "yes"
     mcp_profiles = choice("Generate MCP client examples", ("yes", "no"), "no") == "yes"
+    suggestions = (
+        pi_profiles
+        and choice("Suggest private notes for approval in personal Pi chats", ("yes", "no"), "yes")
+        == "yes"
+    )
     corporate = None
     if mode == "hybrid":
         output_fn(
@@ -585,6 +591,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
         corporate=corporate,
         pi_profiles=pi_profiles,
         mcp_profiles=mcp_profiles,
+        curation=CurationSettings(mode="rules") if suggestions else None,
     )
     setup_wizard.validate_output(output_path, config)
 
@@ -613,6 +620,10 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
             "no corporate mounts."
         )
         output_fn("  Pi automatic retrieval, capture and publication are off.")
+        if suggestions:
+            output_fn("  Personal Pi suggestions use local rules. No model or automatic saving.")
+        else:
+            output_fn("  Personal Pi suggestions are off.")
         if config.mode == "hybrid":
             output_fn(
                 "  Local work research: separate local work credential, selected reader-only "

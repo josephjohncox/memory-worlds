@@ -532,7 +532,8 @@ def test_enabling_curation_reuses_authority_credentials_and_source(tmp_path):
         ),
     ).episode
     assert "MEMORY_WORLDS_CURATION_MODE" not in runtime_environment(config)
-    profile = config.path("pi-personal.json").read_bytes()
+    profile = read_json(config.path("pi-personal.json"))
+    assert not profile.get("curationSuggestions")
 
     configured = config.model_copy(update={"curation": CurationSettings(mode="rules")})
     assert apply_setup(configured)["replayed"] is True
@@ -540,9 +541,29 @@ def test_enabling_curation_reuses_authority_credentials_and_source(tmp_path):
     assert after["authority_id"] == state["authority_id"]
     assert after["resources"] == state["resources"]
     assert token(configured, "personal") == credential
-    assert config.path("pi-personal.json").read_bytes() == profile
+    assert read_json(config.path("pi-personal.json")) == {**profile, "curationSuggestions": True}
     assert runtime_environment(configured)["MEMORY_WORLDS_CURATION_MODE"] == "rules"
     assert store.get_episode(principal, world_id, episode.id, scope_id=scope_id) == episode
+    assert apply_setup(config)["replayed"] is True
+    assert read_json(config.path("pi-personal.json")) == profile
+    assert "MEMORY_WORLDS_CURATION_MODE" not in runtime_environment(config)
+
+
+def test_rules_default_only_in_the_generated_personal_profile(tmp_path):
+    config = config_for(tmp_path, hybrid=True)
+    config.curation = CurationSettings(mode="rules")
+    bind_corporate(config)
+    apply_setup(config)
+    personal = read_json(config.path("pi-personal.json"))
+    assert personal["curationSuggestions"] is True
+    assert personal["readMountIds"] == []
+    assert personal["automaticCapture"] is False and personal["retrieval"]["enabled"] is False
+    assert "sharing" not in personal
+    for kind in ("work", "corporate"):
+        assert not read_json(config.path(f"pi-{kind}.json")).get("curationSuggestions")
+    config.curation = CurationSettings(mode="ollama", model="fixture-local")
+    apply_setup(config)
+    assert not read_json(config.path("pi-personal.json")).get("curationSuggestions")
 
 
 def test_interrupted_configuration_cas_recovers_existing_resources(tmp_path, monkeypatch):

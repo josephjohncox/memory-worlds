@@ -27,6 +27,11 @@ from .models import Model, Principal, ScopeFlow, ScopeKind, ScopeSelection
 _ENTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 _ALIAS = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _HEDGE = re.compile(r"\b(?:maybe|might|not sure|perhaps)\b", re.IGNORECASE)
+_TRANSIENT = re.compile(
+    r"\b(?:right now|for now|temporarily|today|tomorrow|this time only|"
+    r"(?:just |only )?for this (?:turn|run|session|task)(?: only)?)\b",
+    re.IGNORECASE,
+)
 _SENSITIVE = re.compile(
     r"\b(?:salary|compensation|ssn|social security|diagnosis|medical record|"
     r"health condition|pregnan(?:t|cy)|religion|sexual|performance review|"
@@ -59,6 +64,20 @@ _AGENT = re.compile(
     re.DOTALL,
 )
 _REVIEW = re.compile(r"^Review for memory: (?P<excerpt>\S(?:.*\S)?)\Z", re.DOTALL)
+# Natural-language rules use explicit, anchored cues, not facts inferred from
+# conversation history. Keep the whole statement so its qualifiers survive review.
+_CROSS_PROJECT = re.compile(
+    r"^(?:Across (?:all )?(?:my |our )?(?:projects|repos|repositories)|"
+    r"In every (?:repo(?:sitory)?|project) I work on),\s+\S",
+    re.IGNORECASE,
+)
+_THIS_PROJECT = re.compile(r"^(?:For|In) this (?:project|repo(?:sitory)?),\s+\S", re.IGNORECASE)
+_NAMED_PROJECT = re.compile(r"^For project @(?P<alias>[a-z][a-z0-9_-]{0,63}),\s+\S", re.IGNORECASE)
+_NAMED_AGENT = re.compile(r"^When acting as @(?P<alias>[a-z][a-z0-9_-]{0,63}),\s+\S", re.IGNORECASE)
+_UNSCOPED = re.compile(
+    r"^(?:I prefer\s+|Going forward,\s+|(?:Decision|Correction|Repeatable procedure):\s+)\S",
+    re.IGNORECASE,
+)
 _PROPOSAL_KEYS = {"entry_id", "label", "excerpt"}
 _ENV = "MEMORY_WORLDS_CURATION_"
 MAX_PROVIDER_BODY = 262_144
@@ -253,6 +272,22 @@ def _proposal(
     return CurationProposal(entry_id=entry_id, label=label, excerpt=excerpt)
 
 
+def _natural_label(
+    text: str, agent_alias: str | None, project_alias: str | None
+) -> CurationLabel | None:
+    if "\n" in text or "?" in text or "```" in text:
+        return None
+    if _CROSS_PROJECT.match(text):
+        return "personal-global"
+    if _THIS_PROJECT.match(text):
+        return "project" if project_alias else "review"
+    if match := _NAMED_PROJECT.match(text):
+        return "project" if match.group("alias").lower() == project_alias else "review"
+    if match := _NAMED_AGENT.match(text):
+        return "agent" if match.group("alias").lower() == agent_alias else "review"
+    return "review" if _UNSCOPED.match(text) else None
+
+
 def classify_rules(
     candidates: list[CurationCandidate],
     *,
@@ -263,7 +298,7 @@ def classify_rules(
     proposals: list[CurationProposal] = []
     for candidate in candidates:
         text = candidate.text
-        if gate_reason(text) or _HEDGE.search(text):
+        if gate_reason(text) or _HEDGE.search(text) or _TRANSIENT.search(text):
             continue
         proposal: CurationProposal | None = None
         if match := _GLOBAL.fullmatch(text):
@@ -282,6 +317,8 @@ def classify_rules(
             proposal = _proposal(candidate.entry_id, label, match.group("excerpt"), text)
         elif match := _REVIEW.fullmatch(text):
             proposal = _proposal(candidate.entry_id, "review", match.group("excerpt"), text)
+        elif natural := _natural_label(text.strip(), agent_alias, project_alias):
+            proposal = _proposal(candidate.entry_id, natural, text.strip(), text)
         if proposal is not None:
             proposals.append(proposal)
     return proposals

@@ -81,7 +81,7 @@ resolve to absolute paths. This is user configuration, never project-local.
 | `correctionHints` | `true`; show likely correction/preference hints |
 | `reviewCorrections` | `false`; requires a host-supplied review callback |
 | `sharing` | Unset; classifier policy, enabled per chat by the user |
-| `curationSuggestions` | `false`; review-only suggestions. Requires a loopback `url` and a private `writeScope` |
+| `curationSuggestions` | `false` in manual profiles. Setup enables it in the personal profile in `rules` mode. Requires a loopback `url` and a private `writeScope` |
 | `cliPath` | `memory-worlds`; trusted local Python CLI for directory import |
 
 Retrieval permits `source` or `graph`, a limit of 1–20 and `maxChars` of
@@ -155,9 +155,9 @@ local state and makes no HTTP request; the status bar shows `memory: not connect
 until the first explicit command or model tool call that needs the service verifies
 it once for that session (concurrent first uses share the attempt, and a failed
 attempt is retried on the next explicit use without `/reload`). With retrieval,
-automatic capture, chat sharing, curation suggestions and correction review off,
-prompts, turn ends, compaction and shutdown make no memory request. Curation
-suggestions run outside those hooks. Other opt-in automation can wait for the
+automatic capture, chat sharing, and correction review off, ordinary turns make
+no memory request. If a user message matches a suggestion rule, Pi checks it in
+the background after the turn settles. Other opt-in automation can wait for the
 service when it runs. `/memory capture off`,
 `target off`, `sharing private|status|pending|dismiss`, `spool status` and `help`
 work without a daemon. See the [startup audit](pi-startup.md) for the contract, a
@@ -205,14 +205,27 @@ the earlier eager design.
 
 ### Review-only curation suggestions
 
-With `"curationSuggestions": true`, a loopback service URL and a private `writeScope`,
-Pi can ask the service's own curation classifier (`POST /v1/contexts/{id}/curation`,
-off unless the operator enables it) for suggestions. The `agent_settled` hook only
+Guided setup enables local rules in the personal Pi profile by default. Manual
+profiles can enable `"curationSuggestions": true` with a loopback service URL and
+a private `writeScope`. Use these examples as normal chat messages:
+
+| Example | Suggestion |
+| --- | --- |
+| `Across my projects, use UTC for timestamps.` | Personal-global preference |
+| `In this repo, check migrations before a release.` | Project procedure if a project is bound |
+| `When acting as @reviewer, check links before approval.` | Agent procedure if the named agent matches |
+| `Decision: Keep the source journal on SQLite.` | Review if the statement has no explicit scope |
+
+Use `Correction:`, `Repeatable procedure:`, or `I prefer` for other review
+candidates. The original statement stays intact, including scope qualifiers.
+Use `Remember globally:` or `Remember for project @alias:` to label an explicit
+excerpt. A label does not change the note's audience or save it. The `agent_settled` hook only
 schedules work and returns at once, so an unreachable service never holds Pi's
 settle and no scheduled work keeps Pi alive by itself. It considers only the
 newest plain user message from a completed turn, up to 1,000 Unicode characters.
 It excludes cancelled turns, slash commands, images, and assistant or tool
-messages. Local checks skip sensitive text and opt-outs before connecting. When
+messages. Local checks skip ordinary requests, temporary directions, sensitive
+text, and opt-outs before connecting. When
 one request is in flight, Pi skips later candidates rather than queuing them.
 
 The job connects lazily, pins one credential, and checks the context, authority,
@@ -222,8 +235,8 @@ exposure sends nothing. Pi sends `project_scope` only when the bound graph proje
 is a current read selection and its audience permits flow to the private target.
 The service must return an exact, bounded excerpt from the user message.
 
-Proposals stay in memory (at most five). Nothing is displayed, appended to the
-session, injected into a prompt or sent as another turn. Session, tree, target,
+Pi holds at most five suggestions. The footer shows only the count. Pi does not
+show the excerpts, save them, inject them into a prompt, or start another turn. Session, tree, target,
 identity or exposure changes cancel or discard them. `/memory capture off` also
 clears held suggestions. `/memory suggestions` lists them
 only after a live recheck of credential, authority, context, branch and flow.

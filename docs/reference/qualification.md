@@ -52,8 +52,8 @@ mise run qualify:curation -- --output /tmp/curation-rules.json
 mise run qualify:curation -- --ollama-model YOUR_LOCAL_MODEL --output /tmp/curation-shadow.json
 ```
 
-The default run checks marker-only rules against 15 synthetic cases. It does not
-call a model. Both runs use a hand-labeled fixture and never read private memory.
+The default run checks deterministic rules against 22 synthetic cases, including
+explicit markers and natural phrasing. It does not call a model or read notes.
 
 With `--ollama-model`, the runner also compares rules and an explicitly selected
 local model on a separate nine-case fixture without markers. The shadow report

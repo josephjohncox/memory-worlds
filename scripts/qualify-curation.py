@@ -167,6 +167,27 @@ CASES = [
     },
 ]
 
+CASES += [
+    {
+        "id": key,
+        "text": message,
+        "agent": "editor",
+        "project": "memory-worlds",
+        "gate": None,
+        "label": label,
+        "excerpt": message if label else None,
+    }
+    for key, message, label in (
+        ("natural-global", "Across my projects, use UTC for timestamps.", "personal-global"),
+        ("natural-project", "In this repo, run checks before tagging a release.", "project"),
+        ("natural-agent", "When acting as @editor, verify links before approval.", "agent"),
+        ("natural-decision", "Decision: Keep SQLite for local journals.", "review"),
+        ("natural-correction", "Correction: The graph is derived, not the source.", "review"),
+        ("natural-temporary", "I prefer tabs for this task only.", None),
+        ("natural-question", "In this repo, could we swap the provider?", None),
+    )
+]
+
 
 def score_case(case: dict) -> dict:
     text = case["text"]
@@ -214,7 +235,7 @@ def report() -> dict:
         "dataset_sha256": hashlib.sha256(json.dumps(CASES, sort_keys=True).encode()).hexdigest(),
         "results": results,
         "limitation": (
-            "Marker-only deterministic rules on a synthetic hand-labeled fixture. "
+            "Deterministic rules on a synthetic hand-labeled fixture. "
             "Model accuracy is not measured."
         ),
     }

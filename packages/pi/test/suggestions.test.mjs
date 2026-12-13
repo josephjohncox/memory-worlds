@@ -17,7 +17,7 @@ const defaultReply = input => {
 };
 
 function fixture(overrides = {}, entries = []) {
-  const hooks = new Map(), tools = new Map(), commands = new Map(), notices = [], captures = [], calls = [], curations = [], contexts = new Map(), signals = [];
+  const hooks = new Map(), tools = new Map(), commands = new Map(), notices = [], captures = [], calls = [], curations = [], contexts = new Map(), signals = [], statuses = new Map();
   let branch = entries, generated = 0, credential = "fixture", failCapture = false;
   const pi = {
     on: (name, fn) => hooks.set(name, fn), registerTool: tool => tools.set(tool.name, tool),
@@ -26,7 +26,7 @@ function fixture(overrides = {}, entries = []) {
   };
   const ctx = {
     signal: undefined, hasUI: false, mode: "print", cwd: "/tmp",
-    ui: { notify: (text, type) => notices.push({ text, type }), setStatus: () => undefined, setWidget: () => undefined },
+    ui: { notify: (text, type) => notices.push({ text, type }), setStatus: (id, value) => statuses.set(id, value), setWidget: () => undefined },
     sessionManager: { getSessionId: () => "session", getLeafId: () => branch.at(-1)?.id ?? null, getBranch: () => [...branch], getEntries: () => [...entries], getHeader: () => ({}) },
   };
   const target = {
@@ -52,7 +52,7 @@ function fixture(overrides = {}, entries = []) {
   const config = parseConfig({ writeScope: { world_id: "private", scope_id: privateScope }, readScopes: [{ world_id: "private", scope_id: privateScope }], curationSuggestions: true, ...overrides }, {});
   registerMemoryWorlds(pi, { config: async () => config, client: () => client });
   const f = {
-    hooks, tools, ctx, client, calls, curations, captures, notices, entries, signals, reply: defaultReply,
+    hooks, tools, ctx, client, calls, curations, captures, notices, entries, signals, statuses, reply: defaultReply,
     setBranch: value => { branch = value; }, rotate: () => { credential = "rotated"; }, revoke: () => contexts.clear(), failNextCapture: () => { failCapture = true; },
     run: (event, value = {}) => hooks.get(event)({ type: event, ...value }, ctx), command: args => commands.get("memory").handler(args, ctx),
     // Push one new user message, let the turn settle and wait for the (fake, in-process) request to finish.
@@ -75,6 +75,27 @@ test("curation suggestions are off by default and invalid combinations are rejec
   await f.command("suggestions"); await f.command("remember m1");
   assert.deepEqual(f.calls, [], "no request, not even a connection, while disabled");
   assert.equal(f.notices.filter(notice => /Curation suggestions are off/.test(notice.text)).length, 2);
+});
+
+test("review-only defaults leave ordinary chat offline and show only a count before approval", async () => {
+  const f = fixture();
+  await f.run("session_start", { reason: "startup" });
+  for (const [index, message] of [
+    "Show the log from the last build.", "I prefer tabs for this task only.",
+    "In this repo, could we change the provider?", "Decision: Re-run the test today.",
+  ].entries()) await f.turn(`skip${index}`, message);
+  assert.deepEqual(f.calls, [], "ordinary, transient and question turns do not connect");
+
+  const preference = "Across all my projects, use UTC in timestamps.";
+  await f.turn("pref", preference);
+  assert.deepEqual(f.curations.map(item => item.input.candidates[0].text), [preference]);
+  const footer = f.statuses.get("memory-worlds");
+  assert.match(footer, /suggestions: 1/);
+  assert(!footer.includes("UTC") && f.notices.length === 0);
+  assert.equal(f.captures.length, 0);
+  await f.command("remember pref");
+  assert.equal(f.captures[0].input.content, preference);
+  assert.doesNotMatch(f.statuses.get("memory-worlds"), /suggestions:/);
 });
 
 test("a blocked service never holds Pi settle; one request is in flight and skipped messages leave no backlog", async () => {

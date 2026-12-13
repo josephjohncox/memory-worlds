@@ -147,23 +147,22 @@ without starting a daemon or calling a model. Repeated apply reuses recorded
 identities and secrets. See the [configuration reference](reference/setup.md#configuration)
 for path rules, adoption and supported changes.
 
-## Optional suggestion review
+## Review personal memory suggestions
 
-Start with `rules` mode. It makes no model calls.
+The wizard defaults to private suggestions for the personal Pi profile. Choose
+**no** at the suggestion prompt to leave them off. The rules run locally without
+a model. They do not save notes, publish them, or add them to prompts.
 
-1. With the updated daemon installed, add `[curation]` and `mode = "rules"` to
-   your existing setup TOML. Run `setup plan` against that file.
-2. Stop the service for that installation, apply the reviewed configuration,
-   and start the service. Apply retains the authority, credentials, and sources.
-3. Copy the generated personal Pi profile to a new private file. Leave the
-   managed profile unchanged. Set `"curationSuggestions": true` in the copy and
-   select it with `MEMORY_WORLDS_CONFIG` when you start Pi.
-4. Try `Remember globally: Use UTC for timestamps in logs.` in a chat. After it
-   settles, run `/memory suggestions`. Save one excerpt with `/memory remember ID`.
+1. Start Pi with the generated personal profile.
+2. Send `Across my projects, use UTC for timestamps in logs.` as a normal message.
+3. When the footer shows a suggestion, run `/memory suggestions`.
+4. To save one, run `/memory remember ID`.
 
-See [suggestion review](reference/setup.md#suggestion-review) for server settings
-and the [Pi reference](reference/pi.md#review-only-curation-suggestions) for limits.
-Suggestions never publish memory or enter a prompt automatically.
+For an existing setup, add `[curation]` with `mode = "rules"` to enable suggestions,
+or remove the section to disable them. Review with `setup plan`. Stop the daemon,
+apply the configuration, then start it again and reopen Pi. Setup retains the
+source journal and credentials. See the [setup reference](reference/setup.md#suggestion-review)
+and [Pi rules](reference/pi.md#review-only-curation-suggestions).
 
 ## Add corporate shared memory
 
