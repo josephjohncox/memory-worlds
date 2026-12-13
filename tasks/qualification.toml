@@ -17,6 +17,11 @@ description = "Score curation suggestions against a synthetic hand-labeled fixtu
 raw_args = true
 run = 'uv run --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- python scripts/qualify-curation.py'
 
+["qualify:recall"]
+description = "Qualify explicit source retrieval and compare paired synthetic edits with a local model"
+raw_args = true
+run = 'uv run --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- python scripts/qualify-recall.py'
+
 ["qualify:graph"]
 description = "Exercise real Graphiti extraction and recall with a deterministic local provider"
 raw_args = true

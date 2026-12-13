@@ -1852,6 +1852,11 @@
             "title": "Include Entities",
             "type": "boolean"
           },
+          "include_superseded": {
+            "default": false,
+            "title": "Include Superseded",
+            "type": "boolean"
+          },
           "limit": {
             "default": 10,
             "maximum": 100.0,
@@ -1983,6 +1988,18 @@
             "title": "Source Id",
             "type": "string"
           },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          },
           "world_id": {
             "pattern": "^[a-zA-Z0-9_-]{1,100}$",
             "title": "World Id",
@@ -2007,6 +2024,266 @@
           "snippet"
         ],
         "title": "SourceHit",
+        "type": "object"
+      },
+      "SourceOpen": {
+        "additionalProperties": false,
+        "description": "Flat opened source. superseded_by is the immediate replacement, if any.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_uuid": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Uuid"
+          },
+          "content": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "context_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Id"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "invocation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invocation Id"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "parent_entry_id": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Entry Id"
+          },
+          "parent_invocation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Invocation Id"
+          },
+          "project": {
+            "default": true,
+            "title": "Project",
+            "type": "boolean"
+          },
+          "projection_state": {
+            "enum": [
+              "disabled",
+              "pending",
+              "processing",
+              "projected",
+              "unknown"
+            ],
+            "title": "Projection State",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "scope_id": {
+            "format": "uuid",
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "source_entry_id": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Entry Id"
+          },
+          "source_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "source_type": {
+            "default": "text",
+            "enum": [
+              "text",
+              "chatgpt",
+              "claude",
+              "pi",
+              "publication"
+            ],
+            "title": "Source Type",
+            "type": "string"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          },
+          "world_id": {
+            "title": "World Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "content",
+          "occurred_at",
+          "scope_id",
+          "id",
+          "world_id",
+          "sequence",
+          "digest",
+          "received_at",
+          "actor_id",
+          "agent_id",
+          "projection_state"
+        ],
+        "title": "SourceOpen",
+        "type": "object"
+      },
+      "SourceRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "old_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Old Id",
+            "type": "string"
+          },
+          "replacement_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Replacement Id",
+            "type": "string"
+          },
+          "superseded_at": {
+            "format": "date-time",
+            "title": "Superseded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_id",
+          "replacement_id",
+          "actor_id",
+          "superseded_at"
+        ],
+        "title": "SourceRevision",
         "type": "object"
       },
       "SourceSearchResponse": {
@@ -2057,6 +2334,47 @@
           "worlds"
         ],
         "title": "SourceSearchResponse",
+        "type": "object"
+      },
+      "SourceSupersede": {
+        "additionalProperties": false,
+        "description": "Canonical episode IDs. The older source stays unchanged; only the link is new.",
+        "properties": {
+          "old_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Old Id",
+            "type": "string"
+          },
+          "replacement_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Replacement Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_id",
+          "replacement_id"
+        ],
+        "title": "SourceSupersede",
+        "type": "object"
+      },
+      "SourceSupersedeReceipt": {
+        "additionalProperties": false,
+        "description": "Immutable link. An exact replay returns the original row and replayed=true.",
+        "properties": {
+          "replayed": {
+            "default": false,
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/SourceRevision"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "title": "SourceSupersedeReceipt",
         "type": "object"
       },
       "UpdateAlias": {
@@ -3424,7 +3742,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Episode"
+                  "$ref": "#/components/schemas/SourceOpen"
                 }
               }
             },
@@ -4824,6 +5142,71 @@
           }
         ],
         "summary": "Scoped Snapshot"
+      }
+    },
+    "/v1/worlds/{world_id}/scopes/{scope_id}/sources/supersede": {
+      "post": {
+        "description": "Creates an immutable source_revisions link. Episode text, graph extraction, and publication are unchanged. Ordinary keyword search omits the older episode; include_superseded reports its immediate replacement. Erasing the replacement does not restore the older episode to ordinary search. Erased or retracted episodes never appear or open. Historical graph relationships are not revised.",
+        "operationId": "supersede_source_v1_worlds__world_id__scopes__scope_id__sources_supersede_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "world_id",
+            "required": true,
+            "schema": {
+              "title": "World Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "scope_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Scope Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceSupersede"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceSupersedeReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Supersede one private source with another"
       }
     },
     "/v1/worlds/{world_id}/scopes/{scope_id}/status": {

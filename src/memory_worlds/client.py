@@ -26,6 +26,9 @@ from .models import (
     ScopeFlow,
     SearchRequest,
     SourceGetRequest,
+    SourceOpen,
+    SourceSupersede,
+    SourceSupersedeReceipt,
     UpdateAlias,
     UpdateScopeGrant,
     World,
@@ -302,8 +305,8 @@ class Client:
             )
         )
 
-    def get_source(self, request: SourceGetRequest) -> Episode:
-        episode = Episode.model_validate(
+    def get_source(self, request: SourceGetRequest) -> SourceOpen:
+        episode = SourceOpen.model_validate(
             self.request("POST", "/v1/sources/get", json=request.model_dump(mode="json"))
         )
         if episode.id != request.id or not any(
@@ -312,6 +315,17 @@ class Client:
         ):
             raise ValueError("Source response does not match the selected note and scopes")
         return episode
+
+    def supersede_source(
+        self, world_id: str, scope_id: UUID | str, request: SourceSupersede
+    ) -> SourceSupersedeReceipt:
+        return SourceSupersedeReceipt.model_validate(
+            self.request(
+                "POST",
+                f"{scope_path(world_id, scope_id)}/sources/supersede",
+                json=request.model_dump(mode="json"),
+            )
+        )
 
     def episodes(
         self, world_id: str, *, scope_id: UUID | str | None = None, limit: int = 20

@@ -19,6 +19,7 @@ from .models import (
     ScopeSelection,
     SearchRequest,
     SourceGetRequest,
+    SourceOpen,
     World,
 )
 from .mounts import MountView
@@ -179,8 +180,8 @@ def create_mcp(url: str, token: str):
     def memory_get(
         id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
         scopes: Annotated[list[ScopeSelection], Field(min_length=1, max_length=50)],
-    ) -> Episode:
-        """Open the original for a local source hit in explicitly selected read scopes."""
+    ) -> SourceOpen:
+        """Open a local source in explicit read scopes and report if it was replaced."""
         try:
             with Client(url, token) as client:
                 return client.get_source(SourceGetRequest(id=id, scopes=scopes))

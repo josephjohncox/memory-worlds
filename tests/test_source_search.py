@@ -11,19 +11,30 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from memory_worlds import source_index
 from memory_worlds.api import create_app
-from memory_worlds.errors import Forbidden, NotFound, Unauthorized, Unavailable
+from memory_worlds.errors import Conflict, Forbidden, NotFound, Unauthorized, Unavailable
 from memory_worlds.lifecycle import EpisodeLifecycle, LifecycleRequest
 from memory_worlds.models import (
     CreateScope,
+    CreateToken,
+    CreateWorld,
     DelegateCredential,
     EpisodeInput,
+    Role,
     ScopeKind,
+    ScopeOperation,
     ScopeSelection,
+    SearchRequest,
     SourceGetRequest,
+    SourceSupersede,
+    UpdateScopeGrant,
+    WorldKind,
 )
+from memory_worlds.recovery import backup_authority, restore_authority
+from memory_worlds.recovery_archive import generate_key
 from memory_worlds.store import MemoryStore
 
 
@@ -443,7 +454,9 @@ def test_http_source_hits_and_scoped_get_do_not_discover_scopes(tmp_path):
             "world_name",
             "scope_name",
             "snippet",
+            "superseded_by",
         }
+        assert hit["superseded_by"] is None
         assert hit["id"] == episode_id
         assert "ceramic" in hit["snippet"]
         assert len(hit["snippet"]) <= 320
@@ -612,5 +625,555 @@ async def test_postgres_recall_timeout_releases_abandoned_slot_without_starving_
             assert recovered.status_code == 200 and recovered.json()["state"] == "no_match"
         with store.persistence.control() as db:
             assert db.exec_driver_sql("SHOW statement_timeout").scalar_one() == "0"
+    finally:
+        store.persistence.close()
+
+
+def _private_scope(store, owner, world):
+    return store.create_scope(
+        owner, world.id, CreateScope(kind=ScopeKind.AGENT_PERSISTENT, name="Private notes")
+    )
+
+
+def _capture(store, owner, world, scope, source_id, content, when):
+    return store.capture(
+        owner,
+        world.id,
+        episode(source_id, content, when, scope_id=scope.id, project=False),
+    ).episode
+
+
+def test_supersede_is_idempotent_and_hides_stale_sources_until_history_is_requested(tmp_path):
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    scope = _private_scope(store, owner, world)
+    older = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "older",
+        "ceramic bearing specification alloy uniqueoldterm",
+        datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    current = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "current-note",
+        "ceramic bearing brief uniqueoldterm",
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    other = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "other",
+        "ceramic bearing spare uniqueoldterm",
+        datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    before = older.model_dump()
+    link = SourceSupersede(old_id=older.id, replacement_id=current.id)
+    first = store.supersede_source(owner, world.id, scope.id, link)
+    assert first.replayed is False
+    assert first.revision.old_id == older.id
+    assert first.revision.replacement_id == current.id
+    assert first.revision.actor_id == owner.user_id
+    again = store.supersede_source(owner, world.id, scope.id, link)
+    assert again.replayed is True
+    assert again.revision == first.revision
+    unchanged = store.get_episode(owner, world.id, older.id, scope_id=scope.id)
+    assert unchanged.content == before["content"]
+    assert unchanged.digest == before["digest"]
+    assert unchanged.projection_state == "disabled"
+    opened = store.get_source(
+        owner, older.id, [ScopeSelection(world_id=world.id, scope_id=scope.id)]
+    )
+    assert opened.content == before["content"]
+    assert opened.digest == before["digest"]
+    assert opened.superseded_by == current.id
+    ordinary = store.search(
+        owner, [], "uniqueoldterm", scopes=[ScopeSelection(world_id=world.id, scope_id=scope.id)]
+    )
+    assert {hit.id for hit in ordinary} == {current.id, other.id}
+    assert all(hit.superseded_by is None for hit in ordinary)
+    history = store.search(
+        owner,
+        [],
+        "uniqueoldterm",
+        scopes=[ScopeSelection(world_id=world.id, scope_id=scope.id)],
+        include_superseded=True,
+    )
+    by_id = {hit.id: hit for hit in history}
+    assert older.id in by_id and by_id[older.id].superseded_by == current.id
+    with pytest.raises(Conflict, match="different replacement"):
+        store.supersede_source(
+            owner,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=older.id, replacement_id=other.id),
+        )
+    with pytest.raises(Conflict, match="cycle"):
+        store.supersede_source(
+            owner,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=current.id, replacement_id=older.id),
+        )
+    with pytest.raises(Conflict, match="superseded episode cannot replace"):
+        store.supersede_source(
+            owner,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=other.id, replacement_id=older.id),
+        )
+    with pytest.raises(Forbidden, match="agent-persistent or invocation-private"):
+        store.supersede_source(owner, world.id, world.scope_id, link)
+    with pytest.raises(NotFound, match="Source not found"):
+        store.supersede_source(
+            owner,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=other.id, replacement_id="ab" * 16),
+        )
+    EpisodeLifecycle(store).apply(
+        owner,
+        world.id,
+        scope.id,
+        LifecycleRequest(operation_id=uuid4(), action="erase", episode_ids=[current.id]),
+    )
+    hidden = store.search(
+        owner,
+        [],
+        "uniqueoldterm",
+        scopes=[ScopeSelection(world_id=world.id, scope_id=scope.id)],
+    )
+    assert [hit.id for hit in hidden] == [other.id]
+    revived = store.search(
+        owner,
+        [],
+        "specification alloy",
+        scopes=[ScopeSelection(world_id=world.id, scope_id=scope.id)],
+        include_superseded=True,
+    )
+    assert [hit.id for hit in revived] == [older.id]
+    assert revived[0].superseded_by == current.id
+    with pytest.raises(NotFound, match="Source not found"):
+        store.supersede_source(owner, world.id, scope.id, link)
+    EpisodeLifecycle(store).apply(
+        owner,
+        world.id,
+        scope.id,
+        LifecycleRequest(operation_id=uuid4(), action="erase", episode_ids=[older.id]),
+    )
+    with pytest.raises(NotFound, match="Source not found"):
+        store.get_source(owner, older.id, [ScopeSelection(world_id=world.id, scope_id=scope.id)])
+    assert (
+        store.search(
+            owner,
+            [],
+            "specification alloy",
+            scopes=[ScopeSelection(world_id=world.id, scope_id=scope.id)],
+            include_superseded=True,
+        )
+        == []
+    )
+
+
+def test_supersede_requires_both_grants_same_user_and_serializes_writers(tmp_path):
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    scope = _private_scope(store, owner, world)
+    older = _capture(
+        store, owner, world, scope, "old", "alpha bearing", datetime(2020, 1, 1, tzinfo=UTC)
+    )
+    left = _capture(
+        store, owner, world, scope, "left", "alpha left", datetime(2021, 1, 1, tzinfo=UTC)
+    )
+    spare = _capture(
+        store, owner, world, scope, "spare", "alpha spare", datetime(2023, 1, 1, tzinfo=UTC)
+    )
+    reader_token = store.issue_token(
+        owner, CreateToken(user_id="alice", agent_id="reader", grants={world.id: Role.WRITER})
+    )
+    reader = store.authenticate(reader_token)
+    store.set_scope_grant(
+        owner,
+        world.id,
+        scope.id,
+        UpdateScopeGrant(credential_id=reader.credential_id, operations=[ScopeOperation.READ]),
+    )
+    with pytest.raises(Forbidden):
+        store.supersede_source(
+            reader,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=older.id, replacement_id=left.id),
+        )
+    store.set_scope_grant(
+        owner,
+        world.id,
+        scope.id,
+        UpdateScopeGrant(credential_id=reader.credential_id, operations=[ScopeOperation.WRITE]),
+    )
+    with pytest.raises(Forbidden):
+        store.supersede_source(
+            reader,
+            world.id,
+            scope.id,
+            SourceSupersede(old_id=older.id, replacement_id=left.id),
+        )
+    impostor = owner.model_copy(update={"user_id": "bob"})
+    with store._world_db(world.id, scope.id) as db, store._transaction(db):
+        with pytest.raises(Forbidden, match="attributable"):
+            store._link_revision(
+                db,
+                impostor,
+                SourceSupersede(old_id=older.id, replacement_id=left.id),
+            )
+    child, private, _receipt = _delegate(store, owner, world)
+    own = store.capture(
+        child,
+        world.id,
+        episode(
+            "child-old",
+            "alpha child old",
+            datetime(2020, 2, 1, tzinfo=UTC),
+            scope_id=private.id,
+        ),
+    ).episode
+    nxt = store.capture(
+        child,
+        world.id,
+        episode(
+            "child-new",
+            "alpha child new",
+            datetime(2026, 2, 1, tzinfo=UTC),
+            scope_id=private.id,
+        ),
+    ).episode
+    child_link = store.supersede_source(
+        child, world.id, private.id, SourceSupersede(old_id=own.id, replacement_id=nxt.id)
+    )
+    assert child_link.replayed is False
+    barrier = threading.Barrier(2)
+    outcomes = []
+    outcome_lock = threading.Lock()
+
+    def attempt(replacement):
+        try:
+            barrier.wait(2)
+            result = store.supersede_source(
+                owner,
+                world.id,
+                scope.id,
+                SourceSupersede(old_id=older.id, replacement_id=replacement),
+            )
+        except Exception as exc:
+            result = exc
+        with outcome_lock:
+            outcomes.append(result)
+
+    threads = [
+        threading.Thread(target=attempt, args=(left.id,)),
+        threading.Thread(target=attempt, args=(spare.id,)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(outcomes) == 2
+    assert sum(getattr(item, "replayed", None) is False for item in outcomes) == 1
+    assert sum(isinstance(item, Conflict) for item in outcomes) == 1
+
+
+def test_supersede_replay_requires_original_actor_even_with_live_grants(tmp_path):
+    store = MemoryStore(tmp_path)
+    _, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    # Unlike a personal world, a team world can authorize two ordinary users.
+    world = store.create_world(owner, CreateWorld(name="Team", kind=WorldKind.TEAM))
+    scope = _private_scope(store, owner, world)
+    older = _capture(store, owner, world, scope, "old", "before", datetime.now(UTC))
+    current = _capture(store, owner, world, scope, "new", "after", datetime.now(UTC))
+    link = SourceSupersede(old_id=older.id, replacement_id=current.id)
+    assert not store.supersede_source(owner, world.id, scope.id, link).replayed
+    bob = store.authenticate(
+        store.issue_token(
+            owner, CreateToken(user_id="bob", agent_id="writer", grants={world.id: Role.WRITER})
+        )
+    )
+    choice = ScopeSelection(world_id=world.id, scope_id=scope.id)
+    store.set_scope_grant(
+        owner,
+        world.id,
+        scope.id,
+        UpdateScopeGrant(
+            credential_id=bob.credential_id,
+            operations=[ScopeOperation.READ, ScopeOperation.WRITE],
+        ),
+    )
+    assert store.get_source(bob, older.id, [choice]).id == older.id
+    with pytest.raises(Forbidden, match="attributable"):
+        store.supersede_source(bob, world.id, scope.id, link)
+    assert store.supersede_source(owner, world.id, scope.id, link).replayed
+
+
+def test_keyword_honesty_drops_generic_words_and_prefers_term_coverage(tmp_path):
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    stale = store.create_scope(
+        owner, world.id, CreateScope(kind=ScopeKind.AGENT_PERSISTENT, name="Stale scope")
+    )
+    fresh = store.create_scope(
+        owner, world.id, CreateScope(kind=ScopeKind.AGENT_PERSISTENT, name="Fresh scope")
+    )
+    _capture(
+        store,
+        owner,
+        world,
+        stale,
+        "full",
+        "ceramic bearing specification alloy",
+        datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    _capture(
+        store,
+        owner,
+        world,
+        fresh,
+        "thin",
+        "ceramic weather today",
+        datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    _capture(
+        store,
+        owner,
+        world,
+        fresh,
+        "generic",
+        "please use the current process",
+        datetime(2026, 7, 1, tzinfo=UTC),
+    )
+    _capture(
+        store,
+        owner,
+        world,
+        fresh,
+        "socket",
+        "econnreset while opening the local socket",
+        datetime(2026, 8, 1, tzinfo=UTC),
+    )
+    selected = [
+        ScopeSelection(world_id=world.id, scope_id=stale.id),
+        ScopeSelection(world_id=world.id, scope_id=fresh.id),
+    ]
+    assert store.search(owner, [], "use", scopes=selected) == []
+    assert store.search(owner, [], "please use current", scopes=selected) == []
+    ceramic = store.search(owner, [], "use ceramic bearing", scopes=selected)
+    assert ceramic
+    assert {hit.source_id for hit in ceramic} <= {"full", "thin"}
+    ranked = store.search(owner, [], "ceramic bearing specification", scopes=selected)
+    assert [hit.source_id for hit in ranked] == ["full", "thin"]
+    tied = store.search(owner, [], "ceramic", scopes=selected)
+    assert [hit.source_id for hit in tied] == ["thin", "full"]
+    assert [hit.source_id for hit in store.search(owner, [], "ECONNRESET", scopes=selected)] == [
+        "socket"
+    ]
+    with pytest.raises(ValueError, match="include_superseded is valid only for source search"):
+        SearchRequest(world_ids=[world.id], query="ceramic", mode="graph", include_superseded=True)
+
+
+def test_http_supersede_rejects_bad_ids_and_reports_history(tmp_path):
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    scope = _private_scope(store, owner, world)
+    older = _capture(
+        store, owner, world, scope, "old", "spindle bearing", datetime(2020, 1, 1, tzinfo=UTC)
+    )
+    newer = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "new",
+        "spindle bearing update",
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    with TestClient(create_app(tmp_path, store=store)) as api:
+        bad = api.post(
+            f"/v1/worlds/{world.id}/scopes/{scope.id}/sources/supersede",
+            json={"old_id": older.id, "replacement_id": older.id},
+            headers=headers,
+        )
+        assert bad.status_code == 422
+        upper = api.post(
+            f"/v1/worlds/{world.id}/scopes/{scope.id}/sources/supersede",
+            json={"old_id": older.id.upper(), "replacement_id": newer.id},
+            headers=headers,
+        )
+        assert upper.status_code == 422
+        made = api.post(
+            f"/v1/worlds/{world.id}/scopes/{scope.id}/sources/supersede",
+            json={"old_id": older.id, "replacement_id": newer.id},
+            headers=headers,
+        )
+        assert made.status_code == 200, made.text
+        assert made.json()["replayed"] is False
+        assert made.json()["revision"]["replacement_id"] == newer.id
+        graph = api.post(
+            "/v1/search",
+            json={
+                "world_ids": [world.id],
+                "query": "spindle",
+                "mode": "graph",
+                "include_superseded": True,
+            },
+            headers=headers,
+        )
+        assert graph.status_code == 422
+        found = api.post(
+            "/v1/search",
+            json={
+                "scopes": [{"world_id": world.id, "scope_id": str(scope.id)}],
+                "query": "spindle bearing",
+                "mode": "source",
+                "include_superseded": True,
+            },
+            headers=headers,
+        )
+        assert found.status_code == 200, found.text
+        hits = {hit["id"]: hit for hit in found.json()["results"]}
+        assert hits[older.id]["superseded_by"] == newer.id
+        opened = api.post(
+            "/v1/sources/get",
+            json={
+                "id": older.id,
+                "scopes": [{"world_id": world.id, "scope_id": str(scope.id)}],
+            },
+            headers=headers,
+        )
+        assert opened.status_code == 200
+        assert opened.json()["superseded_by"] == newer.id
+        assert opened.json()["content"] == older.content
+
+
+def test_source_revision_survives_archive_and_erasure_hides_old_content(tmp_path):
+    """The link is archived with the scope journal. Erasure still withholds the text.
+
+    Supersede does not revise historical graph relationships; this fixture checks
+    source recall and the registered SQL row only.
+    """
+    store = MemoryStore(tmp_path / "source")
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    scope = _private_scope(store, owner, world)
+    older = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "archived-old",
+        "private ceramic specification should-not-return",
+        datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    newer = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "archived-new",
+        "private ceramic update",
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    link = store.supersede_source(
+        owner, world.id, scope.id, SourceSupersede(old_id=older.id, replacement_id=newer.id)
+    )
+    key, archive = tmp_path / "backup.key", tmp_path / "authority.mwauthority"
+    generate_key(key)
+    backup_authority(store, owner, archive, key)
+    store.persistence.close()
+    recovered = tmp_path / "recovered"
+    restore_authority(archive, key, recovered)
+    restored = MemoryStore(recovered)
+    try:
+        owner = restored.authenticate(token)
+        selected = [ScopeSelection(world_id=world.id, scope_id=scope.id)]
+        ordinary = restored.search(owner, [], "ceramic specification", scopes=selected)
+        assert older.id not in {hit.id for hit in ordinary}
+        opened = restored.get_source(owner, older.id, selected)
+        assert opened.superseded_by == newer.id
+        assert opened.content.startswith("private ceramic specification")
+        with restored._world_db(world.id, scope.id) as db:
+            table = restored._table(db, "source_revisions")
+            row = db.execute(select(table)).mappings().one()
+        assert row["old_episode_id"] == link.revision.old_id
+        assert row["replacement_id"] == newer.id
+        EpisodeLifecycle(restored).apply(
+            owner,
+            world.id,
+            scope.id,
+            LifecycleRequest(operation_id=uuid4(), action="erase", episode_ids=[older.id]),
+        )
+        with pytest.raises(NotFound, match="Source not found"):
+            restored.get_source(owner, older.id, selected)
+        history = restored.search(
+            owner, [], "should-not-return", scopes=selected, include_superseded=True
+        )
+        assert history == []
+        assert "should-not-return" not in "".join(hit.snippet for hit in history)
+    finally:
+        restored.persistence.close()
+
+
+def test_postgres_supersede_excludes_stale_sources(tmp_path):
+    store = _postgres_store(tmp_path)
+    try:
+        world, token = store.bootstrap("alice")
+        owner = store.authenticate(token)
+        scope = _private_scope(store, owner, world)
+        older = _capture(
+            store,
+            owner,
+            world,
+            scope,
+            "pg-old",
+            "ceramic bearing specification pgstale",
+            datetime(2020, 1, 1, tzinfo=UTC),
+        )
+        newer = _capture(
+            store,
+            owner,
+            world,
+            scope,
+            "pg-new",
+            "ceramic bearing pgstale",
+            datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        store.supersede_source(
+            owner, world.id, scope.id, SourceSupersede(old_id=older.id, replacement_id=newer.id)
+        )
+        selected = [ScopeSelection(world_id=world.id, scope_id=scope.id)]
+        assert [hit.id for hit in store.search(owner, [], "pgstale", scopes=selected)] == [newer.id]
+        history = store.search(owner, [], "pgstale", scopes=selected, include_superseded=True)
+        assert {hit.id: hit.superseded_by for hit in history}[older.id] == newer.id
+        EpisodeLifecycle(store).apply(
+            owner,
+            world.id,
+            scope.id,
+            LifecycleRequest(operation_id=uuid4(), action="erase", episode_ids=[newer.id]),
+        )
+        assert older.id not in {
+            hit.id for hit in store.search(owner, [], "specification", scopes=selected)
+        }
+        with pytest.raises(NotFound):
+            store.get_source(owner, newer.id, selected)
     finally:
         store.persistence.close()

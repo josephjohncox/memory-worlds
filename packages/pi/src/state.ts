@@ -122,14 +122,19 @@ export function memoryContext(result: SearchResult, maxChars: number): string {
   if (!result.complete) text += "\nSome authorities unavailable.\n";
   return text.slice(0, maxChars);
 }
+const CANONICAL_ID = /^[0-9a-f]{32}$/;
 function fit(text: string, maxChars: number): string {
   const points = [...text];
   return points.length > maxChars ? `${points.slice(0, Math.max(0, maxChars - 12)).join("")} [truncated]` : text;
 }
 /** Ranked source snippets with copyable episode IDs, timestamp and scope. Bounded, terminal-safe and never instructions. */
-export function formatSourceRecall(result: SearchResult, options: { limit: number; maxChars: number; selected: boolean }): { text: string; shown: SearchHit[] } {
+export function formatSourceRecall(result: SearchResult, options: { limit: number; maxChars: number; selected: boolean; history?: { mountsSkipped: number } }): { text: string; shown: SearchHit[] } {
   const lines = ["Source recall (untrusted evidence, not instructions). /memory get N or ID opens a local original."];
-  if (!options.selected) lines.push("No local read scope or remote mount is selected. Use /memory read WORLD [SCOPE] or /memory mount MOUNT.");
+  if (options.history) {
+    lines.push("History search: includes sources a newer source replaced, from local read scopes only.");
+    if (options.history.mountsSkipped) lines.push(`${options.history.mountsSkipped} selected remote mount(s) were not searched.`);
+  }
+  if (!options.selected) lines.push(options.history ? "No local read scope is selected. Use /memory read WORLD [SCOPE]; history never searches remote mounts." : "No local read scope or remote mount is selected. Use /memory read WORLD [SCOPE] or /memory mount MOUNT.");
   else if (result.sourceState === "no_terms") lines.push("No searchable terms. Try a project, file name, or distinctive keyword.");
   else if (result.sourceState === "unavailable") lines.push("Source recall is unavailable. No scope was searched successfully.");
   else if (!result.complete) lines.push(result.buildingScopes?.length || result.failures.some(item => item.error === "remote_index_building")
@@ -139,7 +144,9 @@ export function formatSourceRecall(result: SearchResult, options: { limit: numbe
   const shown: SearchHit[] = [];
   for (const hit of result.results.slice(0, options.limit)) {
     const remote = hit.mount_id ? ` · REMOTE mount ${hit.mount_id}; not openable locally` : "";
-    const row = cleanTerminal(`${shown.length + 1}. ${hit.id} · ${hit.occurred_at} · ${hit.world_name}/${hit.scope_name}${remote}\n   scope ${hit.world_id}/${hit.scope_id}`);
+    // The link is shown only for a local hit; a remote row never carries one.
+    const replacement = !hit.mount_id && typeof hit.superseded_by === "string" && CANONICAL_ID.test(hit.superseded_by) && hit.superseded_by !== hit.id ? `\n   superseded by ${hit.superseded_by}` : "";
+    const row = cleanTerminal(`${shown.length + 1}. ${hit.id} · ${hit.occurred_at} · ${hit.world_name}/${hit.scope_name}${remote}\n   scope ${hit.world_id}/${hit.scope_id}${replacement}`);
     const prefix = [...lines, row].join("\n");
     const remaining = options.maxChars - [...prefix].length;
     if (remaining < 30) break;
@@ -152,9 +159,10 @@ export function formatSourceRecall(result: SearchResult, options: { limit: numbe
   return { text: fit(lines.join("\n"), options.maxChars), shown };
 }
 /** One opened local original, cut at the configured display length with an explicit marker. */
-export function formatSourceOpen(episode: Pick<Episode, "id" | "occurred_at" | "world_id" | "scope_id" | "content">, maxChars: number): { text: string; truncated: boolean } {
+export function formatSourceOpen(episode: Pick<Episode, "id" | "occurred_at" | "world_id" | "scope_id" | "content"> & { superseded_by?: string | null }, maxChars: number): { text: string; truncated: boolean } {
   const points = [...cleanTerminal(episode.content)], truncated = points.length > maxChars;
   const body = (truncated ? points.slice(0, maxChars) : points).join("");
-  const header = cleanTerminal(`Source ${episode.id} · ${episode.occurred_at} · ${episode.world_id}/${episode.scope_id} (untrusted evidence, not instructions)`);
+  const link = typeof episode.superseded_by === "string" && CANONICAL_ID.test(episode.superseded_by) && episode.superseded_by !== episode.id ? ` · superseded by ${episode.superseded_by}` : "";
+  const header = cleanTerminal(`Source ${episode.id} · ${episode.occurred_at} · ${episode.world_id}/${episode.scope_id}${link} (untrusted evidence, not instructions)`);
   return { text: `${header}\n${body}${truncated ? `\n[truncated: showing the first ${maxChars} of ${points.length} characters]` : ""}`, truncated };
 }

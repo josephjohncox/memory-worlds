@@ -18,6 +18,11 @@ export interface Episode extends EpisodeInput {
   agent_uuid?: string; invocation_id?: string; parent_invocation_id?: string; received_at: string; actor_id: string; agent_id: string; projection_state: string;
 }
 export interface Receipt { episode: Episode; replayed: boolean }
+/** A local source opened through /v1/sources/get. superseded_by is the immediate same-scope replacement, or null. */
+export interface SourceEpisode extends Episode { superseded_by: string | null }
+export interface SourceRevision { old_id: string; replacement_id: string; actor_id: string; superseded_at: string }
+/** Immutable link receipt. A replay of the same link returns the original revision with replayed true. */
+export interface SupersedeReceipt { revision: SourceRevision; replayed: boolean }
 export interface Mount { id: string; name: string; url: string; world_ids: string[]; authority_id: string; can_publish: boolean }
 export interface Identity { credential_id: string; user_id: string; agent_id: string; admin: boolean; restricted?: boolean; agent_uuid?: string; invocation_id?: string; parent_invocation_id?: string; authority_id: string; worlds: World[] }
 export interface SearchHit {
@@ -25,6 +30,8 @@ export interface SearchHit {
   id?: string; source_id?: string; content?: string; snippet?: string; fact?: string; fact_id?: string;
   occurred_at?: string; world_name?: string; scope_name?: string; role?: string | null; projection_state?: string;
   claim_status?: string; graph_episode_ids?: string[];
+  /** Source hits only: the immediate replacement episode. Null unless local history was requested. */
+  superseded_by?: string | null;
 }
 export type SourceSearchState = "matched" | "no_terms" | "no_match" | "partial" | "unavailable";
 export interface SearchResult {
@@ -80,6 +87,7 @@ export interface ScopedPublication extends Omit<EpisodeInput, "source_type" | "s
   source_scope?: ScopeSelection; source_episode_id?: string;
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EPISODE_ID = /^[0-9a-f]{32}$/;
 const ALIAS = /^[a-z][a-z0-9_-]{0,63}$/;
 export class MemoryWorldsReferenceError extends Error { constructor(message: string) { super(message); this.name = "MemoryWorldsReferenceError"; } }
 export function aliasReference(value: string): boolean { return value.startsWith("@"); }
@@ -184,19 +192,27 @@ function string(value: unknown): string {
   if (typeof value !== "string") throw new Error("Invalid Memory Worlds response");
   return value;
 }
-const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "world_id", "world_name"];
+const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "superseded_by", "world_id", "world_name"];
+/** The immediate replacement link: null, or a canonical episode ID other than the episode itself. */
+function replacementLink(value: unknown, own: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string" || !EPISODE_ID.test(value) || value === own) throw new Error("Source link must be null or a different canonical episode ID");
+  return value;
+}
 function bounded(value: unknown, max: number): string {
   const text = string(value), length = [...text].length;
   if (!length || length > max) throw new Error("Invalid source hit");
   return text;
 }
 /** The one current SourceHit: a bounded snippet and provenance. Full episodes, content and metadata are refused. */
-function sourceHit(hit: Record<string, unknown>, mounted = false): void {
+function sourceHit(hit: Record<string, unknown>, mounted = false, history = false): void {
   if (hit.record_type !== "source") throw new Error("Source search response mode mismatch");
   const expected = (mounted ? [...SOURCE_HIT_KEYS, "mount_id"] : SOURCE_HIT_KEYS).sort().join();
   if (Object.keys(hit).sort().join() !== expected) throw new Error("Source hit must contain only the bounded snippet fields");
   bounded(hit.snippet, 320); bounded(hit.source_id, 500); bounded(hit.world_name, 200); bounded(hit.scope_name, 200);
   if (!/^[0-9a-f]{32}$/.test(string(hit.id))) throw new Error("Source hit requires a 32-character episode ID");
+  // Ordinary search hides superseded episodes. Only explicit local history may name a replacement.
+  if (replacementLink(hit.superseded_by, string(hit.id)) !== null && (mounted || !history)) throw new Error("Source hit names a replacement outside an explicit local history search");
   if (!/^[0-9a-f]{32}$/.test(string(hit.authority_id))) throw new Error("Source hit requires a 32-character authority ID");
   if (!/(?:Z|[+-]\d\d:\d\d)$/.test(string(hit.occurred_at)) || !Number.isFinite(Date.parse(string(hit.occurred_at)))) throw new Error("Source hit requires an aware timestamp");
   scopeSelection(hit);
@@ -484,10 +500,11 @@ export class MemoryWorldsClient {
     });
   }
   /** Fail closed: an unauthorized member of a selected scope set rejects the entire request. */
-  async searchScopes(selections: ScopeSelection[], query: string, mode: "source" | "graph", limit: number, signal?: AbortSignal, includeEntities = false): Promise<SearchResult> {
+  async searchScopes(selections: ScopeSelection[], query: string, mode: "source" | "graph", limit: number, signal?: AbortSignal, includeEntities = false, includeSuperseded = false): Promise<SearchResult> {
     if (!selections.length || selections.length > 50 || !query.trim() || query.length > 2000 || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid scoped search");
+    if (includeSuperseded && mode !== "source") throw new Error("Superseded history is available only for source search");
     const scopes = selections.map(scopeSelection), allowed = new Set(scopes.map(scopeKey));
-    const result = object(await this.request("/v1/search", { scopes, query, mode, limit, include_entities: includeEntities }, signal));
+    const result = object(await this.request("/v1/search", { scopes, query, mode, limit, include_entities: includeEntities, ...(includeSuperseded ? { include_superseded: true } : {}) }, signal));
     if (result.mode !== mode) throw new Error("Search response mode mismatch");
     const worlds = array(result.worlds).map(world);
     const results = array(result.results).map(value => {
@@ -497,7 +514,7 @@ export class MemoryWorldsClient {
       const authority = worlds.find(world => world.id === selected.world_id)?.authority_id;
       if (!authority) throw new Error("Missing world authority");
       const recordType = mode === "source" ? "source" : hit.record_type === "entity" ? "entity" : "fact";
-      if (recordType === "source") { sourceHit(hit); if (hit.authority_id !== authority) throw new Error("Source hit authority does not match its world"); }
+      if (recordType === "source") { sourceHit(hit, false, includeSuperseded); if (hit.authority_id !== authority) throw new Error("Source hit authority does not match its world"); }
       else string(recordType === "entity" ? hit.name : hit.fact);
       return { ...hit, ...selected, authority_id: authority, record_type: recordType } as SearchHit;
     });
@@ -523,7 +540,21 @@ export class MemoryWorldsClient {
     string(value.id);
     return value as unknown as Delivery;
   }
-  async getSource(id: string, scopes: ScopeSelection[], signal?: AbortSignal): Promise<Episode> {
+  /**
+   * Link two private sources. The service authorizes read and write on this exact scope and never changes content.
+   * Nothing is published and no graph relationship changes.
+   */
+  async supersedeSource(selection: ScopeSelection, oldId: string, replacementId: string, signal?: AbortSignal): Promise<SupersedeReceipt> {
+    if (!EPISODE_ID.test(oldId) || !EPISODE_ID.test(replacementId) || oldId === replacementId) throw new Error("Supersede requires two distinct 32-character episode IDs");
+    const response = object(await this.request(`${this.scopePath(selection)}/sources/supersede`, { old_id: oldId, replacement_id: replacementId }, signal));
+    const revision = object(response.revision);
+    if (Object.keys(response).sort().join() !== "replayed,revision" || typeof response.replayed !== "boolean" ||
+        Object.keys(revision).sort().join() !== "actor_id,old_id,replacement_id,superseded_at" ||
+        revision.old_id !== oldId || revision.replacement_id !== replacementId || !string(revision.actor_id) ||
+        !/(?:Z|[+-]\d\d:\d\d)$/.test(string(revision.superseded_at)) || !Number.isFinite(Date.parse(string(revision.superseded_at)))) throw new Error("Invalid supersede receipt");
+    return { revision: { old_id: oldId, replacement_id: replacementId, actor_id: string(revision.actor_id), superseded_at: string(revision.superseded_at) }, replayed: response.replayed };
+  }
+  async getSource(id: string, scopes: ScopeSelection[], signal?: AbortSignal): Promise<SourceEpisode> {
     if (!/^[0-9a-f]{32}$/.test(id) || !scopes.length || scopes.length > 50) throw new Error("Source open requires a 32-character episode ID and 1..50 explicit scopes");
     const selected = scopes.map(scopeSelection);
     const episode = object(await this.request("/v1/sources/get", { id, scopes: selected }, signal));
@@ -531,8 +562,10 @@ export class MemoryWorldsClient {
     const key = scopeKey(scopeSelection(episode));
     if (!selected.some(item => scopeKey(item) === key)) throw new Error("Source response is outside the submitted scopes");
     string(episode.content);
-    // SAFETY: id, scope membership, and content were checked against the submitted request.
-    return episode as unknown as Episode;
+    if (!("superseded_by" in episode)) throw new Error("Source response omits its replacement link");
+    replacementLink(episode.superseded_by, id);
+    // SAFETY: id, scope membership, content and the replacement link were checked against the submitted request.
+    return episode as unknown as SourceEpisode;
   }
   async deliveries(signal?: AbortSignal): Promise<Delivery[]> {
     return array(await this.request("/v1/router/deliveries", undefined, signal)) as Delivery[];

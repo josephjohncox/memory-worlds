@@ -353,6 +353,7 @@ async def test_sdk2_search_passes_explicit_worlds_and_graph_mode(backend):
         "scope_id": None,
         "scopes": [],
         "include_entities": False,
+        "include_superseded": False,
     }
 
 

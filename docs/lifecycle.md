@@ -19,6 +19,34 @@ Erasure can follow retraction. An erased source cannot be restored by replaying
 its old capture or import request. Preserve tombstones and lifecycle receipts
 when backing up an authority.
 
+## Replace a stale source
+
+Retraction hides evidence; replacement keeps the older note and records that a
+newer one supersedes it. The immutable link lives in the scope's `source_revisions`
+table: the old episode ID, the replacement ID, the actor and a timestamp.
+
+| Operation | HTTP route |
+| --- | --- |
+| Supersede | `POST /v1/worlds/{world}/scopes/{scope}/sources/supersede` with `{old_id, replacement_id}` |
+
+The scope must be `agent-persistent` or `invocation-private`. The caller needs read
+and write on that exact scope, and both episodes must be visible and attributable
+to the caller's user identity. Self-links, cycles, a second replacement for the same
+source and a replacement that is itself superseded are refused. The original
+actor can repeat the request while both notes remain visible. It returns the
+original link with `replayed: true`, not a new write. Concurrent writers are
+serialized in one scope transaction.
+
+The link changes keyword source recall only. Episode text, projection jobs and
+historical Graphiti relationships are untouched, and nothing is published. Ordinary
+source search omits a superseded episode. A source search with
+`include_superseded: true` and `/sources/get` report the immediate replacement as
+`superseded_by`; every other hit reports `null`. Erasing the replacement does not
+bring the older note back into ordinary search or allow a second replacement.
+An erased or retracted note never appears or opens. Authority backups include these links; see
+[recovery](recovery.md). The `/memory supersede` Pi command is described in the
+[Pi reference](reference/pi.md#replacing-a-stale-note).
+
 ## Preview, apply and check the receipt
 
 Use a new operation UUID for a new request. Preview validates targets without

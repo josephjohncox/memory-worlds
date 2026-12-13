@@ -22,7 +22,7 @@ export interface ExtensionDependencies {
   review?: (selected: readonly MemoryProposal[], signal: AbortSignal) => Promise<unknown>;
   classifySharing?: (ctx: ExtensionContext, selected: readonly SharingCandidate[], settings: SharingSettings, signal: AbortSignal) => Promise<SharingDecision[]>;
 }
-const HELP = "/memory status | discover [WORLD] | worlds | read WORLD [SCOPE]|none | target WORLD SCOPE|off | scopes WORLD | world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE | agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation | identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none | import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only] | share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry | capture on|off|TEXT | suggestions | remember ID | search QUERY | get NUMBER_OR_ID | mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries";
+const HELP = "/memory status | discover [WORLD] | worlds | read WORLD [SCOPE]|none | target WORLD SCOPE|off | scopes WORLD | world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE | agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation | identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none | import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only] | share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry | capture on|off|TEXT | suggestions | remember ID | search [--history] QUERY | get NUMBER_OR_ID | supersede OLD_ID REPLACEMENT_ID | mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries";
 const SOURCE_LIMIT = 5;
 const CAPTURE_INTENT_TYPE = "memory-worlds:capture-intent:v1";
 const PUBLICATION_INTENT_TYPE = "memory-worlds:publication-intent:v1";
@@ -30,7 +30,7 @@ class CommandError extends Error {}
 /** One in-flight remote initialization for one session epoch. */
 interface Attempt { epoch: number; abort: AbortController; waiters: number; settled: boolean; promise: Promise<void> }
 /** Commands that need the service. Unknown words show help without contacting it. */
-const REMOTE_COMMANDS = new Set(["status", "discover", "import", "identities", "identity", "agent", "run", "world-alias", "scope-alias", "worlds", "mounts", "spool", "scopes", "read", "alias", "share", "mount", "target", "capture", "suggestions", "remember", "search", "get", "publish", "deliveries"]);
+const REMOTE_COMMANDS = new Set(["status", "discover", "import", "identities", "identity", "agent", "run", "world-alias", "scope-alias", "worlds", "mounts", "spool", "scopes", "read", "alias", "share", "mount", "target", "capture", "suggestions", "remember", "search", "get", "supersede", "publish", "deliveries"]);
 /** Sharing subcommands that only read or tighten local policy. */
 const LOCAL_SHARING = new Set(["status", "private", "pending", "dismiss"]);
 function aliasSelection(selected: ScopeSelection | undefined): boolean { return Boolean(selected && (aliasReference(selected.world_id) || aliasReference(selected.scope_id))); }
@@ -326,21 +326,22 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     paint(ctx);
     return { connectivity, worlds, agentUuid: state.agentUuid, runUuid: state.runUuid, agentContext: state.boundContext, readMountIds: state.readMountIds, readScopes: state.readScopes, writeScope: state.writeScope, graphAliases: state.graphAliases, graphSelection: state.graphSelection ?? "project", privateScopeExposure: scopeUnsafe(), automaticCapture: state.captureEnabled, sharing: chatSharing?.summary(), mixedAuthorities: state.exposedAuthorities.length > 1, exposureUnknown, pendingDeliveries: pending };
   };
-  const search = async (ctx: ExtensionContext, query: string, mode: "source" | "graph", extra?: AbortSignal, limit?: number): Promise<SearchResult> => {
+  /** With `history`, only local scopes are searched and superseded sources are included; mounts are never queried. */
+  const search = async (ctx: ExtensionContext, query: string, mode: "source" | "graph", extra?: AbortSignal, limit?: number, history = false): Promise<SearchResult> => {
     const abort = signal(ctx, extra);
     await connect(ctx, abort);
     abort.throwIfAborted();
     const { client, state, config } = ready();
     const cap = limit ?? config.retrieval.limit;
-    const scopes = state.readScopes, mounts = state.readMountIds;
+    const scopes = state.readScopes, mounts = state.readMountIds, searched = history ? [] : mounts;
     const assertSelection = () => {
       if (ready().state !== state || state.readScopes !== scopes || state.readMountIds !== mounts) throw new CommandError("Read selection changed; the search was discarded");
     };
     const [result, local] = await client.withCredentialSession(pinned => Promise.all([
-      pinned.searchMounts(mounts, query, mode, cap, abort),
-      scopes.length ? pinned.searchScopes(scopes, query, mode, cap, abort, mode === "graph").catch(error => {
+      pinned.searchMounts(searched, query, mode, cap, abort),
+      scopes.length ? pinned.searchScopes(scopes, query, mode, cap, abort, mode === "graph", history).catch(error => {
         // A live denial or an invalid response never becomes a partial authorization.
-        if (mode !== "source" || !mounts.length || !(error instanceof MemoryWorldsError) || error.status !== 503) throw error;
+        if (mode !== "source" || !searched.length || !(error instanceof MemoryWorldsError) || error.status !== 503) throw error;
         return { results: [], failures: [{ mount_id: "local", error: error.code }], complete: false, sourceState: "unavailable" as const };
       }) : undefined,
     ]), abort);
@@ -358,7 +359,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
       result.buildingScopes = "buildingScopes" in local ? local.buildingScopes : undefined;
     }
     if (mode === "source") {
-      const states = [mounts.length ? result.sourceState : undefined, local?.sourceState].filter(item => item !== undefined);
+      const states = [searched.length ? result.sourceState : undefined, local?.sourceState].filter(item => item !== undefined);
       result.sourceState = !result.complete
         ? (states.length && states.every(item => item === "unavailable") ? "unavailable" : "partial")
         : (result.results.length ? "matched" : states.includes("no_terms") ? "no_terms" : "no_match");
@@ -371,10 +372,14 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     return result;
   };
   /** Keyword source search: no graph, curation or model. Exposure is recorded before the text is returned. */
-  const sourceRecall = async (ctx: ExtensionContext, query: string, extra?: AbortSignal) => {
-    const result = await search(ctx, query, "source", extra, SOURCE_LIMIT);
+  const sourceRecall = async (ctx: ExtensionContext, query: string, extra?: AbortSignal, history = false) => {
+    const result = await search(ctx, query, "source", extra, SOURCE_LIMIT, history);
     const { state, config } = ready();
-    const { text, shown } = formatSourceRecall(result, { limit: SOURCE_LIMIT, maxChars: config.retrieval.maxChars, selected: Boolean(state.readScopes.length || state.readMountIds.length) });
+    const { text, shown } = formatSourceRecall(result, {
+      limit: SOURCE_LIMIT, maxChars: config.retrieval.maxChars,
+      selected: Boolean(state.readScopes.length || (!history && state.readMountIds.length)),
+      history: history ? { mountsSkipped: state.readMountIds.length } : undefined,
+    });
     const refs = shown.map(hit => ({ id: hit.id!, authority: hit.authority_id, world_id: hit.world_id, scope_id: hit.scope_id, remote: Boolean(hit.mount_id) }));
     return { text, refs, complete: result.complete, records: shown.length, authorities: [...new Set(shown.map(hit => hit.authority_id))] };
   };
@@ -984,11 +989,12 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           ctx.ui.notify(`Saved the selected excerpt as private episode ${saved.receipt.episode.id} in ${saved.write.world_id}. Labels are recall metadata only; nothing was published.`, "info"); return;
         }
         if (command === "search") {
-          const query = argument.trim();
+          const history = /^--history(?:\s|$)/.test(argument.trim());
+          const query = (history ? argument.trim().slice("--history".length) : argument).trim();
           if (!query) throw new CommandError("search requires a query");
           const sequence = ++displaySequence;
           displayedSearch = undefined;
-          const found = await sourceRecall(ctx, query, operation);
+          const found = await sourceRecall(ctx, query, operation, history);
           operation.throwIfAborted();
           if (sequence !== displaySequence) return;
           displayedSearch = { state, scopes: state.readScopes, mounts: state.readMountIds, refs: found.refs };
@@ -998,6 +1004,23 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           if (rest.length !== 1) throw new CommandError("get requires a result number or a 32-character episode ID from /memory search");
           const ref = numberedSource(rest[0]!);
           ctx.ui.notify((await openSource(ctx, ref?.id ?? rest[0]!, operation, ref)).text, "info"); return;
+        }
+        if (command === "supersede") {
+          // User-only. Stable IDs only: a result number never selects a mutation. The destination is the approved private target.
+          if (rest.length !== 2 || !rest.every(id => /^[0-9a-f]{32}$/.test(id)) || rest[0] === rest[1]) throw new CommandError("supersede requires two distinct 32-character episode IDs (not result numbers): /memory supersede OLD_ID REPLACEMENT_ID");
+          const [oldId, replacementId] = rest as [string, string];
+          const target = await privateTarget(ctx);
+          operation.throwIfAborted();
+          let receipt;
+          try { receipt = await client.supersedeSource(target.selectedScope, oldId, replacementId, signal(ctx)); }
+          catch (error) {
+            // A refusal changed nothing. An unknown outcome may have, so the numbered selection is dropped.
+            if (!(error instanceof MemoryWorldsError)) { displayedSearch = undefined; displaySequence++; }
+            throw error;
+          }
+          displayedSearch = undefined; displaySequence++;
+          operation.throwIfAborted();
+          ctx.ui.notify(cleanTerminal(`Source ${receipt.revision.old_id} is superseded by ${receipt.revision.replacement_id} in ${scopeKey(target.selectedScope)}${receipt.replayed ? " (link already existed)" : ""}. Content, graph and sharing are unchanged; run /memory search again for current results.`), "info"); return;
         }
         if (command === "publish") {
           const publication = argument.match(/^(\S+)\s+(\S+)[ \t]([\s\S]+)$/);

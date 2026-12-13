@@ -14,7 +14,7 @@ from typing import Literal
 from uuid import UUID, uuid5
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
-from sqlalchemy import Column, Table, Text, exists, or_, select
+from sqlalchemy import CheckConstraint, Column, Table, Text, exists, or_, select
 
 from .errors import Conflict, Forbidden, NotFound
 from .errors import MemoryError as InvalidRequest
@@ -30,6 +30,17 @@ Table(
     Column("owner_id", Text, nullable=False),
     Column("changed_at", Text, nullable=False),
     Column("operation_id", Text, nullable=False),
+)
+# Authoritative recall link for one leaf scope. Not an FTS shadow or alias:
+# archives copy this registered table, and erasure does not revive older text.
+Table(
+    "source_revisions",
+    SOURCE_METADATA,
+    Column("old_episode_id", Text, primary_key=True),
+    Column("replacement_id", Text, nullable=False),
+    Column("actor_id", Text, nullable=False),
+    Column("superseded_at", Text, nullable=False),
+    CheckConstraint("old_episode_id <> replacement_id", name="source_revision_distinct"),
 )
 Table(
     "lifecycle_operations",
@@ -320,11 +331,21 @@ class EpisodeLifecycle:
                     for episode_id in request.episode_ids:
                         row = rows.get(episode_id)
                         prior = deleted.get(episode_id)
+                        if row is not None:
+                            source_id = row["source_id"]
+                            owner_id = row["actor_id"]
+                        elif prior is not None:
+                            source_id = prior["source_id"]
+                            owner_id = prior["owner_id"]
+                        else:
+                            raise NotFound(
+                                "One or more lifecycle episode targets were not found in this scope"
+                            )
                         values = dict(
-                            source_id=row["source_id"] if row else prior["source_id"],
+                            source_id=source_id,
                             episode_id=episode_id,
                             state="erased" if request.action == "erase" else "retracted",
-                            owner_id=row["actor_id"] if row else prior["owner_id"],
+                            owner_id=owner_id,
                             changed_at=now,
                             operation_id=str(request.operation_id),
                         )

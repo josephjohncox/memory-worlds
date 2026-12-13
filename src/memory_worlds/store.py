@@ -36,6 +36,10 @@ from memory_worlds.models import (
     Role,
     ScopeKind,
     SourceHit,
+    SourceOpen,
+    SourceRevision,
+    SourceSupersede,
+    SourceSupersedeReceipt,
     UpdateAlias,
     World,
     WorldKind,
@@ -55,6 +59,18 @@ _ID = re.compile(r"^[a-zA-Z0-9_-]{1,100}$")
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _revision_receipt(row, *, replayed: bool) -> SourceSupersedeReceipt:
+    return SourceSupersedeReceipt(
+        revision=SourceRevision(
+            old_id=row["old_episode_id"],
+            replacement_id=row["replacement_id"],
+            actor_id=row["actor_id"],
+            superseded_at=datetime.fromisoformat(row["superseded_at"]),
+        ),
+        replayed=replayed,
+    )
 
 
 def _canonical(value: dict) -> str:
@@ -1051,18 +1067,107 @@ class MemoryStore(ScopedStore):
         limit: int = 10,
         scope_id=None,
         scopes=None,
+        include_superseded: bool = False,
     ) -> list[SourceHit]:
         from .source_index import search_sources
 
         return search_sources(
-            self, principal, world_ids, query, limit, scope_id=scope_id, scopes=scopes
+            self,
+            principal,
+            world_ids,
+            query,
+            limit,
+            scope_id=scope_id,
+            scopes=scopes,
+            include_superseded=include_superseded,
         )
 
-    def get_source(self, principal: Principal, episode_id: str, scopes) -> Episode:
+    def get_source(self, principal: Principal, episode_id: str, scopes) -> SourceOpen:
         """Read one visible episode from explicitly submitted scopes only."""
         from .source_index import read_source
 
         return read_source(self, principal, episode_id, scopes)
+
+    def supersede_source(
+        self, principal: Principal, world_id: str, scope_id, request: SourceSupersede
+    ) -> SourceSupersedeReceipt:
+        """Record an immutable replacement link for one private scope.
+
+        Both episodes must be visible and attributable to the caller, who needs
+        read and write on that same agent-persistent or invocation-private scope.
+        The episode text, projection jobs, and graph are left unchanged. Ordinary
+        keyword search then omits the older episode. Erasing the replacement does
+        not restore it, and an erased or retracted episode still cannot be opened.
+        Historical Graphiti relationships are outside this link.
+        """
+        with self._control() as control:
+            scope = self._scope_authorized(control, principal, world_id, scope_id, "read")
+            self._scope_authorized(control, principal, world_id, scope["id"], "write")
+            if scope["kind"] not in {
+                ScopeKind.AGENT_PERSISTENT.value,
+                ScopeKind.INVOCATION_PRIVATE.value,
+            }:
+                raise Forbidden(
+                    "Source supersede requires an agent-persistent or invocation-private scope"
+                )
+            with self._world_db(world_id, scope["id"]) as db, self._transaction(db):
+                return self._link_revision(db, principal, request)
+
+    def _link_revision(self, db, principal: Principal, request: SourceSupersede):
+        revisions = self._table(db, "source_revisions")
+        existing = (
+            db.execute(select(revisions).where(revisions.c.old_episode_id == request.old_id))
+            .mappings()
+            .first()
+        )
+        episodes = self._table(db, "episodes")
+        visible = lifecycle.visible_clause(self, db, episodes)
+        rows = {
+            row["id"]: row
+            for row in db.execute(
+                select(episodes).where(
+                    episodes.c.id.in_([request.old_id, request.replacement_id]),
+                    visible,
+                )
+            ).mappings()
+        }
+        if request.old_id not in rows or request.replacement_id not in rows:
+            raise NotFound("Source not found")
+        if any(
+            rows[item]["actor_id"] != principal.user_id
+            for item in (request.old_id, request.replacement_id)
+        ):
+            raise Forbidden("Source supersede requires episodes attributable to the caller")
+        if existing is not None:
+            if existing["actor_id"] != principal.user_id:
+                raise Forbidden("Source supersede replay requires the original actor")
+            if existing["replacement_id"] != request.replacement_id:
+                raise Conflict("An episode already has a different replacement")
+            return _revision_receipt(existing, replayed=True)
+        current_link = db.execute(
+            select(revisions.c.replacement_id).where(
+                revisions.c.old_episode_id == request.replacement_id
+            )
+        ).scalar()
+        # A replacement must be current. Every possible cycle would need an
+        # outgoing link from the replacement, so no chain walk is required.
+        if current_link is not None:
+            raise Conflict("A superseded episode cannot replace another source or form a cycle")
+        now = _now()
+        db.execute(
+            revisions.insert().values(
+                old_episode_id=request.old_id,
+                replacement_id=request.replacement_id,
+                actor_id=principal.user_id,
+                superseded_at=now,
+            )
+        )
+        stored = (
+            db.execute(select(revisions).where(revisions.c.old_episode_id == request.old_id))
+            .mappings()
+            .one()
+        )
+        return _revision_receipt(stored, replayed=False)
 
     def snapshot(self, principal: Principal, world_id: str, scope_id=None) -> dict:
         world = self.get_world(principal, world_id, scope_id=scope_id)

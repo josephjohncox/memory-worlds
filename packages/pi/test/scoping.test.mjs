@@ -218,11 +218,11 @@ test("isolated memory_search defaults to bounded source snippets and memory_get 
   const folder = await mkdtemp(join(tmpdir(), "mw-isolated-source-")); let child;
   const authority = "c".repeat(32), episodeId = "0123456789abcdef0123456789abcdef", requests = [];
   const sourceWorld = { ...world, authority_id: authority };
-  const hit = { record_type: "source", id: episodeId, source_id: "n", world_id: "personal", authority_id: authority, scope_id: privateId, occurred_at: "2026-05-01T10:00:00Z", world_name: "Personal", scope_name: "Notes", snippet: "\u2026delegated lexical snippet" };
+  const hit = { record_type: "source", id: episodeId, source_id: "n", world_id: "personal", authority_id: authority, scope_id: privateId, occurred_at: "2026-05-01T10:00:00Z", world_name: "Personal", scope_name: "Notes", snippet: "\u2026delegated lexical snippet", superseded_by: null };
   const client = new MemoryWorldsClient("http://127.0.0.1:8787", async () => "synthetic-child", async (url, options) => {
     const body = JSON.parse(options.body); requests.push({ path: new URL(url).pathname, body });
     if (requests.at(-1).path === "/v1/search") return reply({ mode: "source", state: "matched", building_scopes: [], worlds: [sourceWorld], results: [hit] });
-    if (requests.at(-1).path === "/v1/sources/get") return reply({ ...sourceWorld, ...selection, id: episodeId, content: "full delegated original", occurred_at: hit.occurred_at, source_id: "n", sequence: 1, digest: "d" });
+    if (requests.at(-1).path === "/v1/sources/get") return reply({ ...sourceWorld, ...selection, id: episodeId, content: "full delegated original", occurred_at: hit.occurred_at, source_id: "n", sequence: 1, digest: "d", superseded_by: null });
     assert.fail("unexpected request");
   });
   try {

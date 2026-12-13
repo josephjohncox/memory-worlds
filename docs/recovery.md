@@ -11,8 +11,8 @@ administrator can request or download one.
 | Rebuild `.mwauthority` backup | Full authority with graph-rebuild intent | Restore policy/source/outbox, then extract a fresh graph |
 
 A full authority includes users, credential hashes, revocations, world/scope
-grants, named identities, contexts, all private/shared source journals, lifecycle
-tombstones, projection jobs, generation inventory and publication outbox.
+grants, named identities, contexts, all private/shared source journals, source
+replacement links, lifecycle tombstones, projection jobs, generation inventory and publication outbox.
 
 Preserve provider credentials, OIDC configuration, remote mount/token files and
 the encryption key separately as operator configuration. A

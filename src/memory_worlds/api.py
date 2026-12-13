@@ -55,7 +55,10 @@ from .models import (
     ScopeFlow,
     SearchRequest,
     SourceGetRequest,
+    SourceOpen,
     SourceSearchResponse,
+    SourceSupersede,
+    SourceSupersedeReceipt,
     UpdateAlias,
     UpdateScopeGrant,
     UserUpdate,
@@ -252,6 +255,24 @@ def create_app(
         world_id: str, scope_id: UUID, operation_id: UUID, user: Principal = authenticated
     ):
         return lifecycle.receipt(user, world_id, scope_id, operation_id)
+
+    @app.post(
+        "/v1/worlds/{world_id}/scopes/{scope_id}/sources/supersede",
+        response_model=SourceSupersedeReceipt,
+        summary="Supersede one private source with another",
+        description=(
+            "Creates an immutable source_revisions link. Episode text, graph "
+            "extraction, and publication are unchanged. Ordinary keyword search "
+            "omits the older episode; include_superseded reports its immediate "
+            "replacement. Erasing the replacement does not restore the older "
+            "episode to ordinary search. Erased or retracted episodes never "
+            "appear or open. Historical graph relationships are not revised."
+        ),
+    )
+    def supersede_source(
+        world_id: str, scope_id: UUID, body: SourceSupersede, user: Principal = authenticated
+    ):
+        return store.supersede_source(user, world_id, scope_id, body)
 
     @app.post("/v1/retention/preview")
     def preview_retention(body: RetentionRequest, user: Principal = authenticated):
@@ -493,7 +514,7 @@ def create_app(
         results = await graph.search(selected, body.query, body.limit, **kwargs)
         return {"mode": "graph", "results": results, "worlds": selected}
 
-    @app.post("/v1/sources/get", response_model=Episode)
+    @app.post("/v1/sources/get", response_model=SourceOpen)
     def source_get(body: SourceGetRequest, user: Principal = authenticated):
         return store.get_source(user, body.id, body.scopes)
 

@@ -126,6 +126,12 @@ class Episode(EpisodeFields):
     projection_state: Literal["disabled", "pending", "processing", "projected", "unknown"]
 
 
+class SourceOpen(Episode):
+    """Flat opened source. superseded_by is the immediate replacement, if any."""
+
+    superseded_by: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
 class Receipt(Model):
     episode: Episode
     replayed: bool = False
@@ -137,6 +143,7 @@ class SearchRequest(Model):
     limit: int = Field(default=10, ge=1, le=100)
     mode: Literal["source", "graph"] = "graph"
     include_entities: bool = False
+    include_superseded: bool = Field(default=False, strict=True)
     scope_id: UUID | None = None
     scopes: list["ScopeSelection"] = Field(default_factory=list, max_length=50)
 
@@ -148,6 +155,8 @@ class SearchRequest(Model):
             raise ValueError("Use scope_id or scopes, not both")
         if len(self.world_ids) + len(self.scopes) > 50:
             raise ValueError("Select at most 50 worlds and scopes in total")
+        if self.include_superseded and self.mode != "source":
+            raise ValueError("include_superseded is valid only for source search")
         return self
 
 
@@ -164,6 +173,7 @@ class SourceHit(Model):
     world_name: str = Field(min_length=1, max_length=200)
     scope_name: str = Field(min_length=1, max_length=200)
     snippet: str = Field(max_length=320)
+    superseded_by: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class SourceSearchResponse(Model):
@@ -213,6 +223,39 @@ class SourceGetRequest(Model):
 
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     scopes: list[ScopeSelection] = Field(min_length=1, max_length=50)
+
+
+class SourceSupersede(Model):
+    """Canonical episode IDs. The older source stays unchanged; only the link is new."""
+
+    old_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    replacement_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+    @model_validator(mode="after")
+    def distinct_ids(self):
+        if self.old_id == self.replacement_id:
+            raise ValueError("A source cannot supersede itself")
+        return self
+
+
+class SourceRevision(Model):
+    old_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    replacement_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    actor_id: str = Field(min_length=1, max_length=100)
+    superseded_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def distinct_ids(self):
+        if self.old_id == self.replacement_id:
+            raise ValueError("A source cannot supersede itself")
+        return self
+
+
+class SourceSupersedeReceipt(Model):
+    """Immutable link. An exact replay returns the original row and replayed=true."""
+
+    revision: SourceRevision
+    replayed: bool = False
 
 
 class ScopeFlow(Model):

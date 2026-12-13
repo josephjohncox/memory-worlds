@@ -17,7 +17,7 @@ const selected = { world_id: "world-private", scope_id: scopeId };
 const authority = "a1".repeat(16), episodeId = "0123456789abcdef0123456789abcdef";
 const identity = { admin: false, credential_id: "agent-token", user_id: "owner", agent_id: "opencode", authority_id: authority };
 const world = { id: selected.world_id, scope_id: scopeId, authority_id: authority, name: "Private", kind: "personal" };
-const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: selected.world_id, authority_id: authority, scope_id: scopeId, occurred_at: "2026-10-21T12:00:00Z", world_name: "Private", scope_name: "OpenCode", snippet: "\u2026Evidence snippet" };
+const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: selected.world_id, authority_id: authority, scope_id: scopeId, occurred_at: "2026-10-21T12:00:00Z", world_name: "Private", scope_name: "OpenCode", snippet: "\u2026Evidence snippet", superseded_by: null };
 const worldScope = { id: scopeId, world_id: selected.world_id, name: "OpenCode", kind: "agent-persistent" };
 const token = "synthetic-test-token";
 const args = { text: "A selected technical finding.", sourceId: "finding-42", occurredAt: "2026-10-21T12:00:00Z" };
@@ -85,6 +85,8 @@ test("source search accepts only the bounded current SourceHit", async t => {
     { ...sourceRow, content: "Full original episode text" }, { ...sourceRow, metadata: {} }, { ...sourceRow, snippet: "x".repeat(321) },
     { ...sourceRow, snippet: "" }, { ...sourceRow, id: "episode" }, { ...sourceRow, authority_id: "b2".repeat(16) },
     { ...sourceRow, occurred_at: "2026-10-21T12:00:00" }, { ...sourceRow, scope_name: undefined },
+    // OpenCode has no history search: a link, a malformed link or a missing field is not the current SourceHit.
+    { ...sourceRow, superseded_by: "f".repeat(32) }, { ...sourceRow, superseded_by: "bad" }, { ...sourceRow, superseded_by: undefined },
     { ...selected, id: "episode", content: "Evidence." },
   ]) {
     const f = await fixture(t, () => json({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [row] }));

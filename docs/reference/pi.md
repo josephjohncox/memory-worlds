@@ -186,8 +186,10 @@ the earlier eager design.
 | `/memory capture TEXT` | Save an explicitly selected private note |
 | `/memory suggestions` | List held curation suggestions after live credential, context and flow checks (`curationSuggestions` only) |
 | `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
-| `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope |
-| `/memory get NUMBER_OR_ID` | Open a local result by its number in the last displayed search or by its stable episode ID |
+| `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope; replaced sources are omitted |
+| `/memory search --history QUERY` | The same search over local read scopes only, including replaced sources, each with its immediate `superseded by ID`; remote mounts are not searched and the output says so |
+| `/memory get NUMBER_OR_ID` | Open a local result by its number in the last displayed search or by its stable episode ID; shows `superseded by ID` when the source was replaced |
+| `/memory supersede OLD_ID REPLACEMENT_ID` | Link two of your own private sources in the current private target: the old one stops appearing in ordinary search. Stable 32-character IDs only; result numbers are refused |
 | `/memory alias project WORLD SCOPE` | Bind the project alias; `global` binds the other alias |
 | `/memory share WORLD SCOPE TEXT` | Publish selected text to another local scope |
 | `/memory sharing review WORLD SCOPE` | Classify future messages into proposals for user approval |
@@ -390,6 +392,35 @@ opened locally. Search reports no searchable terms separately from no matches.
 If an index is still building, repeat the search to continue. Results from ready
 scopes are shown as partial. The default profile does not search automatically.
 `/graph search` retrieves relationship evidence.
+
+### Replacing a stale note
+
+Source notes are never edited. When a newer note replaces an older one, run
+`/memory supersede OLD_ID REPLACEMENT_ID` with the stable IDs from `/memory
+search`. Pi sends the link to the *current private write target* only (an
+`agent-persistent` or `invocation-private` scope), never to a world-shared,
+run-shared, remote or other scope. The service requires read and write on that
+exact scope and both episodes to be attributable to your user identity, and
+refuses a self-link, a cycle, a second replacement for one note, and a
+replacement that is itself replaced. The original actor can repeat the command
+without another write while both notes remain visible. The command changes only
+keyword source recall: it
+does not alter note content, queue graph work, change historical Graphiti
+relationships or publish anything. It is a user command; the model has no tool
+for it, and nothing links sources automatically. A successful link clears the
+numbers from the last displayed search, so run `/memory search` again before
+using `/memory get N`.
+
+Ordinary `/memory search`, `memory_search` and delegated child searches omit a
+replaced note. Use `/memory search --history QUERY` to see replaced notes in
+your local read scopes; each row shows `superseded by ID` (the immediate
+replacement) and `/memory get ID` shows the same line. If the replacement is
+later erased, the older note does not reappear in ordinary search, and an erased
+or retracted note itself never appears or opens. Pi shows a link only when it is
+a canonical 32-character ID different from the note itself, from a local result
+in your own scope; a malformed or remote link is ignored or rejected as an
+invalid response. OpenCode never requests history and rejects any hit that
+names a replacement.
 
 Only future user/assistant text on the active branch is captured automatically.
 Images, thinking blocks and tool output are excluded. Original session/entry IDs,

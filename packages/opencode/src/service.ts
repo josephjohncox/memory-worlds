@@ -31,7 +31,7 @@ function scope(value: unknown, expected: ScopeSelection): Record<string, unknown
   return pick(item, ["id", "world_id", "kind", "name", "alias", "agent_id", "run_id", "invocation_id", "projection_state"]);
 }
 
-const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "world_id", "world_name"].join();
+const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "superseded_by", "world_id", "world_name"].join();
 function bounded(value: unknown, max: number): string {
   const result = text(value), length = [...result].length;
   if (!length || length > max) throw new Error();
@@ -39,7 +39,8 @@ function bounded(value: unknown, max: number): string {
 }
 /** The one current SourceHit: bounded snippet and provenance only. Full episodes, content and metadata are refused. */
 function sourceHit(item: Record<string, unknown>, authority: unknown): Record<string, unknown> {
-  if (item.record_type !== "source" || Object.keys(item).sort().join() !== SOURCE_HIT_KEYS) throw new Error();
+  // OpenCode never asks for history, so a current hit has no replacement link.
+  if (item.record_type !== "source" || Object.keys(item).sort().join() !== SOURCE_HIT_KEYS || item.superseded_by !== null) throw new Error();
   bounded(item.snippet, 320); bounded(item.source_id, 500); bounded(item.world_name, 200); bounded(item.scope_name, 200);
   if (!/^[0-9a-f]{32}$/.test(text(item.id)) || item.authority_id !== authority || !/(?:Z|[+-]\d\d:\d\d)$/.test(text(item.occurred_at)) || !Number.isFinite(Date.parse(text(item.occurred_at)))) throw new Error();
   return pick(item, ["id", "source_id", "occurred_at", "world_name", "scope_name", "snippet"]);

@@ -101,7 +101,11 @@ curation or model) that returns up to five ranked snippets, each with its episod
 ID, timestamp and scope. `/memory get ID` opens that local original from your
 currently selected read scopes, up to `retrieval.maxChars` (default 8000) with a
 truncation marker; it takes no scope arguments and shows nothing if you are not
-authorized. The `memory_search` and `memory_get` model tools do the same on request;
+authorized. When a newer note replaces an older one, `/memory supersede OLD_ID
+REPLACEMENT_ID` links the two in your private target (stable IDs only); ordinary
+search then omits the old note, `/memory search --history QUERY` shows it with
+`superseded by ID` (local scopes only), and nothing is edited, published or
+linked automatically. The `memory_search` and `memory_get` model tools search and open on request;
 nothing is searched or injected at startup or on ordinary prompts. Use
 `/graph search QUERY` to follow relationships in Graphiti. Remote mount snippets are
 labeled remote and are not opened locally.

@@ -14,7 +14,7 @@ const world = { scope_id: rootScope, id: "private", name: "Private", authority_i
 const timestamp = "2026-10-20T12:00:00.000Z";
 const episodeId = "0123456789abcdef0123456789abcdef";
 /** One current SourceHit: bounded snippet plus provenance; never full content. */
-const sourceHit = (overrides = {}) => ({ record_type: "source", id: episodeId, source_id: "fixture-note", world_id: "private", authority_id: "a", scope_id: privateScope, occurred_at: timestamp, world_name: "Private", scope_name: "Notes", snippet: "bearing", ...overrides });
+const sourceHit = (overrides = {}) => ({ record_type: "source", id: episodeId, source_id: "fixture-note", world_id: "private", authority_id: "a", scope_id: privateScope, occurred_at: timestamp, world_name: "Private", scope_name: "Notes", snippet: "bearing", superseded_by: null, ...overrides });
 function message(id, parentId, text, role = "user") {
   return { type: "message", id, parentId, timestamp, message: { role, content: role === "user" ? text : [{ type: "text", text }] } };
 }
@@ -1177,4 +1177,115 @@ test("memory_get and the default memory_search tool are explicit source reads wi
   const used = quiet.calls.length;
   await quiet.run("before_agent_start", { messageType: "user", prompt: "what do you remember about the bearing?", systemPrompt: "Base" });
   assert.equal(quiet.calls.length, used, "a normal prompt neither searches nor opens memory");
+});
+
+const replacementId = "f".repeat(32);
+
+test("/memory search --history searches only local scopes, says so, and annotates only a canonical immediate replacement", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  const sent = [], mountSearches = [];
+  let linked = replacementId;
+  f.client.searchScopes = async (_scopes, query, mode, _limit, _signal, entities, history) => { sent.push({ query, mode, entities, history }); return { results: [sourceHit({ superseded_by: history ? linked : null })], failures: [], complete: true }; };
+  f.client.searchMounts = async mounts => { mountSearches.push(mounts); return { results: [], failures: [], complete: true }; };
+  await f.command("mount team");
+  await f.command("search bearing");
+  assert.equal(sent.at(-1).history, false, "default search is unchanged");
+  assert.deepEqual(mountSearches.at(-1), ["team"]);
+  assert.doesNotMatch(f.notices.at(-1).text, /superseded by|History search/);
+  await f.command("search --history  bearing service");
+  assert.deepEqual(sent.at(-1), { query: "bearing service", mode: "source", entities: false, history: true });
+  assert.deepEqual(mountSearches.at(-1), [], "history never queries a remote mount");
+  let text = f.notices.at(-1).text;
+  assert.match(text, /History search: .*local read scopes only/);
+  assert.match(text, /1 selected remote mount\(s\) were not searched/);
+  assert.match(text, new RegExp(`1\\. ${episodeId} .*\\n   scope private/${privateScope}\\n   superseded by ${replacementId}\\n`));
+  // A link to itself or a malformed link is not trusted and is not shown.
+  for (linked of [episodeId, "bad", replacementId.toUpperCase()]) {
+    await f.command("search --history bearing");
+    assert.doesNotMatch(f.notices.at(-1).text, /superseded by/, String(linked));
+  }
+  // A mounted row never carries a local link, even if a mock returns one.
+  linked = replacementId;
+  f.client.searchMounts = async () => ({ results: [sourceHit({ mount_id: "team", id: "2".repeat(32), world_id: "shared", superseded_by: replacementId })], failures: [], complete: true });
+  await f.command("search bearing");
+  assert.doesNotMatch(f.notices.at(-1).text, new RegExp(`2{32}[^]*superseded by ${replacementId}`));
+  await f.command("search --history");
+  assert.equal(f.notices.at(-1).type, "error"); assert.match(f.notices.at(-1).text, /requires a query/);
+  const none = fixture({ readScopes: [] }); await none.run("session_start", { reason: "startup" });
+  await none.command("search --history bearing");
+  assert.match(none.notices.at(-1).text, /No local read scope is selected/);
+  assert.doesNotMatch(none.notices.at(-1).text, /remote mount\)? or|MOUNT/);
+});
+
+test("/memory get annotates a canonical replacement of the opened source and distrusts anything else", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  f.client.getSource = async () => episode({ content: "old note", superseded_by: replacementId });
+  await f.command(`get ${episodeId}`);
+  assert.match(f.notices.at(-1).text, new RegExp(`^Source ${episodeId} .* \u00b7 superseded by ${replacementId} \\(untrusted evidence`));
+  assert.match(f.notices.at(-1).text, /\nold note$/);
+  for (const bad of [null, undefined, episodeId, "bad", replacementId.toUpperCase(), 7]) {
+    f.client.getSource = async () => episode({ content: "old note", superseded_by: bad });
+    await f.command(`get ${episodeId}`);
+    assert.doesNotMatch(f.notices.at(-1).text, /superseded by/, String(bad));
+  }
+});
+
+test("/memory supersede is a user-only link in the approved private target that never accepts result numbers", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  const links = [];
+  f.client.supersedeSource = async (to, oldId, replacement) => { links.push({ to, oldId, replacement }); return { revision: { old_id: oldId, replacement_id: replacement, actor_id: "alice", superseded_at: timestamp }, replayed: links.length > 1 }; };
+  f.client.getSource = async id => episode({ id, content: "opened" });
+  await f.command("help");
+  assert.match(f.notices.at(-1).text, /supersede OLD_ID REPLACEMENT_ID/); assert.match(f.notices.at(-1).text, /search \[--history\] QUERY/);
+  assert(![...f.tools.keys()].some(name => /supersede/.test(name)), "the model gets no supersede tool");
+  await f.command("search bearing");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /opened/);
+  const bad = ["", episodeId, `${episodeId} ${episodeId}`, "1 2", `1 ${replacementId}`, `${episodeId} ${replacementId} ${replacementId}`, `${episodeId.toUpperCase()} ${replacementId}`, `${episodeId} @notes`];
+  for (const text of bad) {
+    await f.command(`supersede ${text}`);
+    assert.equal(f.notices.at(-1).type, "error", text);
+  }
+  assert.deepEqual(links, []);
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /opened/, "a refused command leaves the displayed numbers alone");
+  await f.command(`supersede ${episodeId} ${replacementId}`);
+  assert.deepEqual(links, [{ to: selected, oldId: episodeId, replacement: replacementId }]);
+  assert.match(f.notices.at(-1).text, new RegExp(`Source ${episodeId} is superseded by ${replacementId} in private/${privateScope}\\.`));
+  assert.doesNotMatch(f.notices.at(-1).text, /already existed/);
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/, "a successful mutation drops the displayed numbers");
+  await f.command(`supersede ${episodeId} ${replacementId}`);
+  assert.match(f.notices.at(-1).text, /link already existed/);
+  // A definitive refusal keeps the numbers; an unknown outcome drops them.
+  await f.command("search bearing");
+  f.client.supersedeSource = async () => { throw new MemoryWorldsError(403, "http_403"); };
+  await f.command(`supersede ${episodeId} ${replacementId}`);
+  assert.equal(f.notices.at(-1).type, "error");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /opened/);
+  f.client.supersedeSource = async () => { throw new Error("connection reset"); };
+  await f.command(`supersede ${episodeId} ${replacementId}`);
+  assert.equal(f.notices.at(-1).type, "error");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  // No automatic path ever links sources.
+  f.client.supersedeSource = async () => assert.fail("automatic supersede");
+  await f.tools.get("memory_search").execute("s", { query: "bearing" }, undefined, undefined, f.ctx);
+  await f.run("before_agent_start", { messageType: "user", prompt: "replace the old note", systemPrompt: "Base" });
+  await f.run("agent_end");
+});
+
+test("/memory supersede needs the approved private write target and never the world or a shared scope", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  f.client.supersedeSource = async () => assert.fail("must not be called");
+  f.client.scope = async to => ({ ...to, id: to.scope_id, kind: "world-shared", name: "Shared" });
+  await f.command(`supersede ${episodeId} ${replacementId}`);
+  assert.equal(f.notices.at(-1).type, "error"); assert.match(f.notices.at(-1).text, /Private capture requires/);
+  const off = fixture(); await off.run("session_start", { reason: "startup" });
+  off.client.supersedeSource = async () => assert.fail("must not be called");
+  await off.command("target off");
+  await off.command(`supersede ${episodeId} ${replacementId}`);
+  assert.equal(off.notices.at(-1).type, "error"); assert.match(off.notices.at(-1).text, /Select a private target/);
+  assert(!off.calls.includes("supersedeSource"));
 });
