@@ -70,8 +70,9 @@ Then select reads and the existing private write destination:
 /memory discover
 /memory read WORLD_ID READ_SCOPE_UUID
 /memory target PERSONAL_WORLD_ID PRIVATE_SCOPE_UUID
-/memory search approved bearing material
-/memory capture The approved fixture uses a ceramic bearing.
+/memory capture Bearing fixture: use ceramic bearings. The steel bearings failed the heat test.
+/memory search bearing fixture
+/memory get EPISODE_ID_FROM_SEARCH
 /memory status
 ```
 
@@ -81,11 +82,35 @@ scope that your credential can write. Reading a scope never selects a write
 destination. `/memory capture on` enables future user/assistant capture after
 the service checks the audience; `/memory capture off` stops it.
 
+Pi starts and chats normally without the memory service: session start makes no
+request and the status bar reads `memory: not connected`. The first explicit
+command or model tool call that needs the service connects once for that session,
+and a failed attempt is simply retried on your next explicit use, with no
+`/reload`. Automatic capture, retrieval, sharing and curation suggestions stay off
+unless you enable them.
+
+Optional review-only suggestions (`"curationSuggestions": true`, loopback service and
+private `writeScope`) hold at most five proposals in memory without displaying,
+saving or injecting them. `/memory suggestions` lists them after a live check and
+`/memory remember ID` saves one excerpt to your private target. See the
+[Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#review-only-curation-suggestions).
+
+Save short notes about decisions, failed attempts and local procedures. Include a
+project name or a verifiable reference so the next session can find the note.
+Start with `/memory search QUERY` for stored text. It is a keyword search (no graph,
+curation or model) that returns up to five ranked snippets, each with its episode
+ID, timestamp and scope. `/memory get ID` opens that local original from your
+currently selected read scopes, up to `retrieval.maxChars` (default 8000) with a
+truncation marker; it takes no scope arguments and shows nothing if you are not
+authorized. The `memory_search` and `memory_get` model tools do the same on request;
+nothing is searched or injected at startup or on ordinary prompts. Use
+`/graph search QUERY` to follow relationships in Graphiti. Remote mount snippets are
+labeled remote and are not opened locally.
+
 `/memory` opens the interactive selector. The bottom status bar shows connectivity,
 capture policy, exposure warnings and sharing mode. Use `/memory status` for
 scopes, the write target and pending deliveries. Evidence messages retain
-authority, scope and source references. `/memory source QUERY` searches durable
-records explicitly.
+authority, scope and source references.
 
 ## Go deeper
 

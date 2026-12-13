@@ -3,12 +3,13 @@
 import asyncio
 import hashlib
 import json
+from uuid import UUID
 
 import httpx
 from pydantic import ValidationError
 
 from .errors import Forbidden, MemoryError, NotFound, Unavailable
-from .models import Episode, EpisodeInput, Principal, Receipt, World, WorldKind
+from .models import EpisodeInput, Principal, Receipt, SourceHit, World, WorldKind
 from .mounts import MountConfig, MountRole, MountView
 from .outbox import PublicationOutbox, RoutedPublication, RouterSearch
 from .persistence import LeaseLost
@@ -135,9 +136,10 @@ class WorldRouter:
                 results = []
                 for raw in body["results"][: request.limit]:
                     if request.mode == "source":
-                        episode = Episode.model_validate(raw)
-                        row = episode.model_dump(mode="json")
-                        row["record_type"] = "source"
+                        hit = SourceHit.model_validate(raw)
+                        if hit.authority_id != mount.authority_id:
+                            raise RemoteFailure("remote_authority_mismatch")
+                        row = hit.model_dump(mode="json")
                     else:
                         if not isinstance(raw, dict) or not isinstance(raw.get("fact"), str):
                             raise RemoteFailure("remote_protocol_error")
@@ -197,7 +199,7 @@ class WorldRouter:
                 expected = EpisodeInput(
                     **payload,
                     source_type="publication",
-                    scope_id=world_shared_scope_id(mount.authority_id, row["world_id"]),
+                    scope_id=UUID(world_shared_scope_id(mount.authority_id, row["world_id"])),
                 )
                 actual = EpisodeInput.model_validate(
                     receipt.episode.model_dump(include=set(EpisodeInput.model_fields))

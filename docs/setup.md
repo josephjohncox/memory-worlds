@@ -147,6 +147,24 @@ without starting a daemon or calling a model. Repeated apply reuses recorded
 identities and secrets. See the [configuration reference](reference/setup.md#configuration)
 for path rules, adoption and supported changes.
 
+## Optional suggestion review
+
+Start with `rules` mode. It makes no model calls.
+
+1. With the updated daemon installed, add `[curation]` and `mode = "rules"` to
+   your existing setup TOML. Run `setup plan` against that file.
+2. Stop the service for that installation, apply the reviewed configuration,
+   and start the service. Apply retains the authority, credentials, and sources.
+3. Copy the generated personal Pi profile to a new private file. Leave the
+   managed profile unchanged. Set `"curationSuggestions": true` in the copy and
+   select it with `MEMORY_WORLDS_CONFIG` when you start Pi.
+4. Try `Remember globally: Use UTC for timestamps in logs.` in a chat. After it
+   settles, run `/memory suggestions`. Save one excerpt with `/memory remember ID`.
+
+See [suggestion review](reference/setup.md#suggestion-review) for server settings
+and the [Pi reference](reference/pi.md#review-only-curation-suggestions) for limits.
+Suggestions never publish memory or enter a prompt automatically.
+
 ## Add corporate shared memory
 
 Choose hybrid mode before first apply, or start from the

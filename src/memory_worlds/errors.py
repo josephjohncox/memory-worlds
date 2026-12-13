@@ -26,3 +26,7 @@ class Conflict(MemoryError):
 class Unavailable(MemoryError):
     status = 503
     code = "unavailable"
+
+
+class SourceIndexBuilding(Unavailable):
+    code = "source_index_building"

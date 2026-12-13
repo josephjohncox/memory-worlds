@@ -79,8 +79,7 @@ class CreateToken(Model):
     admin: bool = False
 
 
-class EpisodeInput(Model):
-    scope_id: UUID | None = None
+class EpisodeFields(Model):
     context_id: UUID | None = None
     source_id: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=200_000)
@@ -102,11 +101,17 @@ class EpisodeInput(Model):
         return value
 
 
+class EpisodeInput(EpisodeFields):
+    scope_id: UUID | None = None
+
+
 class ImportBatch(Model):
     episodes: list[EpisodeInput] = Field(min_length=1, max_length=MAX_IMPORT_EPISODES)
 
 
-class Episode(EpisodeInput):
+class Episode(EpisodeFields):
+    """Stored episode. Scope is required; capture input may omit it."""
+
     scope_id: UUID
     id: str
     world_id: str
@@ -144,6 +149,33 @@ class SearchRequest(Model):
         return self
 
 
+class SourceHit(Model):
+    """Bounded lexical hit. The original episode stays behind an authorized read."""
+
+    record_type: Literal["source"] = "source"
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    source_id: str = Field(min_length=1, max_length=500)
+    world_id: Identifier
+    authority_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scope_id: UUID
+    occurred_at: AwareDatetime
+    world_name: str = Field(min_length=1, max_length=200)
+    scope_name: str = Field(min_length=1, max_length=200)
+    snippet: str = Field(max_length=320)
+
+
+class SourceSearchResponse(Model):
+    mode: Literal["source"]
+    results: list[SourceHit]
+    worlds: list["World"]
+
+
+class GraphSearchResponse(Model):
+    mode: Literal["graph"]
+    results: list[dict[str, Any]]
+    worlds: list["World"]
+
+
 class Publication(Model):
     context_id: UUID | None = None
     source_id: str = Field(min_length=1, max_length=500)
@@ -170,6 +202,13 @@ class ScopeOperation(StrEnum):
 class ScopeSelection(Model):
     world_id: Identifier
     scope_id: UUID
+
+
+class SourceGetRequest(Model):
+    """Open one local episode. Scopes are explicit; this request does not discover them."""
+
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scopes: list[ScopeSelection] = Field(min_length=1, max_length=50)
 
 
 class ScopeFlow(Model):

@@ -8,7 +8,7 @@ export interface MemoryConfig {
   url: string; tokenFile: string; readMountIds: string[];
   agent?: string; cliPath: string;
   automaticCapture: boolean; readScopes: ScopeSelection[]; writeScope?: ScopeSelection;
-  graphAliases: { project?: ScopeSelection; global?: ScopeSelection }; projectCaptured: boolean; correctionHints: boolean; reviewCorrections: boolean; spoolDirectory?: string;
+  graphAliases: { project?: ScopeSelection; global?: ScopeSelection }; projectCaptured: boolean; correctionHints: boolean; reviewCorrections: boolean; curationSuggestions: boolean; spoolDirectory?: string;
   retrieval: { enabled: boolean; mode: "source" | "graph"; limit: number; maxChars: number };
   sharing?: SharingSettings;
 }
@@ -22,7 +22,7 @@ function ids(value: unknown): string[] {
 export function parseConfig(value: unknown, env: NodeJS.ProcessEnv = process.env, home = homedir()): MemoryConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Memory Worlds config");
   const config = value as Record<string, unknown>;
-  const allowed = ["url", "tokenFile", "readMountIds", "automaticCapture", "retrieval", "readScopes", "writeScope", "graphAliases", "projectCaptured", "correctionHints", "reviewCorrections", "spoolDirectory", "sharing", "agent", "cliPath"];
+  const allowed = ["url", "tokenFile", "readMountIds", "automaticCapture", "retrieval", "readScopes", "writeScope", "graphAliases", "projectCaptured", "correctionHints", "reviewCorrections", "curationSuggestions", "spoolDirectory", "sharing", "agent", "cliPath"];
   if (Object.keys(config).some(key => !allowed.includes(key))) throw new Error("Unknown Memory Worlds config key; use tokenFile for credentials");
   const rawTokenFile = env.MEMORY_WORLDS_TOKEN_FILE ?? config.tokenFile ?? join(home, ".config/memory-worlds/pi.token");
   if (typeof rawTokenFile !== "string") throw new Error("tokenFile must be an absolute path");
@@ -56,11 +56,15 @@ export function parseConfig(value: unknown, env: NodeJS.ProcessEnv = process.env
   if (config.projectCaptured !== undefined && typeof config.projectCaptured !== "boolean") throw new Error("projectCaptured must be boolean");
   if (config.correctionHints !== undefined && typeof config.correctionHints !== "boolean") throw new Error("correctionHints must be boolean");
   if (config.reviewCorrections !== undefined && typeof config.reviewCorrections !== "boolean") throw new Error("reviewCorrections must be boolean");
+  if (config.curationSuggestions !== undefined && typeof config.curationSuggestions !== "boolean") throw new Error("curationSuggestions must be boolean");
+  const serviceUrl = serviceURL(url);
+  // Review-only suggestions send selected user text to the service's configured classifier: loopback and a private destination only.
+  if (config.curationSuggestions === true && (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(serviceUrl).hostname) || !writeScope)) throw new Error("curationSuggestions requires a loopback service URL and a private writeScope");
   const spoolDirectory = config.spoolDirectory === undefined ? undefined : typeof config.spoolDirectory === "string" && config.spoolDirectory.startsWith("~/") ? join(home, config.spoolDirectory.slice(2)) : config.spoolDirectory;
   if (spoolDirectory !== undefined && (typeof spoolDirectory !== "string" || !isAbsolute(spoolDirectory))) throw new Error("spoolDirectory must be an absolute private directory");
   return {
-    url: serviceURL(url), tokenFile, readMountIds, agent, cliPath,
-    readScopes, writeScope, graphAliases, spoolDirectory, reviewCorrections: config.reviewCorrections === true, projectCaptured: config.projectCaptured !== false, correctionHints: config.correctionHints !== false,
+    url: serviceUrl, tokenFile, readMountIds, agent, cliPath,
+    readScopes, writeScope, graphAliases, spoolDirectory, reviewCorrections: config.reviewCorrections === true, curationSuggestions: config.curationSuggestions === true, projectCaptured: config.projectCaptured !== false, correctionHints: config.correctionHints !== false,
     automaticCapture: Boolean(writeScope && config.automaticCapture === true),
     sharing: parseSharingSettings(config.sharing),
     retrieval: { enabled: retrieval.enabled === true, mode: mode as "source" | "graph", limit: Number(limit), maxChars: Number(maxChars) },

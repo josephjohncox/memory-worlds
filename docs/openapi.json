@@ -376,6 +376,125 @@
         "title": "CreateWorld",
         "type": "object"
       },
+      "CurationCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entry Id",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "text"
+        ],
+        "title": "CurationCandidate",
+        "type": "object"
+      },
+      "CurationProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "entry_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Entry Id",
+            "type": "string"
+          },
+          "excerpt": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "label": {
+            "enum": [
+              "personal-global",
+              "project",
+              "agent",
+              "review"
+            ],
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry_id",
+          "label",
+          "excerpt"
+        ],
+        "title": "CurationProposal",
+        "type": "object"
+      },
+      "CurationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CurationCandidate"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "exposed_scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeSelection"
+            },
+            "maxItems": 50,
+            "title": "Exposed Scopes",
+            "type": "array"
+          },
+          "project_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScopeSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "candidates"
+        ],
+        "title": "CurationRequest",
+        "type": "object"
+      },
+      "CurationResult": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Authority Id",
+            "type": "string"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/CurationProposal"
+            },
+            "maxItems": 3,
+            "title": "Proposals",
+            "type": "array"
+          }
+        },
+        "required": [
+          "authority_id",
+          "proposals"
+        ],
+        "title": "CurationResult",
+        "type": "object"
+      },
       "DelegateCredential": {
         "additionalProperties": false,
         "properties": {
@@ -562,6 +681,7 @@
       },
       "Episode": {
         "additionalProperties": false,
+        "description": "Stored episode. Scope is required; capture input may omit it.",
         "properties": {
           "actor_id": {
             "title": "Actor Id",
@@ -757,10 +877,10 @@
           }
         },
         "required": [
-          "scope_id",
           "source_id",
           "content",
           "occurred_at",
+          "scope_id",
           "id",
           "world_id",
           "sequence",
@@ -906,6 +1026,38 @@
           "occurred_at"
         ],
         "title": "EpisodeInput",
+        "type": "object"
+      },
+      "GraphSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "const": "graph",
+            "title": "Mode",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "worlds": {
+            "items": {
+              "$ref": "#/components/schemas/World"
+            },
+            "title": "Worlds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "results",
+          "worlds"
+        ],
+        "title": "GraphSearchResponse",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1758,6 +1910,136 @@
         "title": "SearchRequest",
         "type": "object"
       },
+      "SourceGetRequest": {
+        "additionalProperties": false,
+        "description": "Open one local episode. Scopes are explicit; this request does not discover them.",
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeSelection"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "scopes"
+        ],
+        "title": "SourceGetRequest",
+        "type": "object"
+      },
+      "SourceHit": {
+        "additionalProperties": false,
+        "description": "Bounded lexical hit. The original episode stays behind an authorized read.",
+        "properties": {
+          "authority_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Authority Id",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "record_type": {
+            "const": "source",
+            "default": "source",
+            "title": "Record Type",
+            "type": "string"
+          },
+          "scope_id": {
+            "format": "uuid",
+            "title": "Scope Id",
+            "type": "string"
+          },
+          "scope_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Scope Name",
+            "type": "string"
+          },
+          "snippet": {
+            "maxLength": 320,
+            "title": "Snippet",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          },
+          "world_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+            "title": "World Id",
+            "type": "string"
+          },
+          "world_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "World Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_id",
+          "world_id",
+          "authority_id",
+          "scope_id",
+          "occurred_at",
+          "world_name",
+          "scope_name",
+          "snippet"
+        ],
+        "title": "SourceHit",
+        "type": "object"
+      },
+      "SourceSearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "const": "source",
+            "title": "Mode",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SourceHit"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "worlds": {
+            "items": {
+              "$ref": "#/components/schemas/World"
+            },
+            "title": "Worlds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "results",
+          "worlds"
+        ],
+        "title": "SourceSearchResponse",
+        "type": "object"
+      },
       "UpdateAlias": {
         "additionalProperties": false,
         "properties": {
@@ -2215,6 +2497,61 @@
           }
         ],
         "summary": "Context"
+      }
+    },
+    "/v1/contexts/{context_id}/curation": {
+      "post": {
+        "operationId": "curate_context_v1_contexts__context_id__curation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Context Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CurationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Curate Context"
       }
     },
     "/v1/credentials": {
@@ -3016,7 +3353,17 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SourceSearchResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GraphSearchResponse"
+                    }
+                  ],
+                  "title": "Response Search V1 Search Post"
+                }
               }
             },
             "description": "Successful Response"
@@ -3038,6 +3385,49 @@
           }
         ],
         "summary": "Search"
+      }
+    },
+    "/v1/sources/get": {
+      "post": {
+        "operationId": "source_get_v1_sources_get_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceGetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Episode"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Source Get"
       }
     },
     "/v1/users": {

@@ -166,7 +166,7 @@ def main():
     log_file = args.state_dir / "helm-port-forward.log"
     log_file.touch(mode=0o600)
 
-    def call(path, payload=None, *, authenticated=True, credential=None, method=None):
+    def call(path, payload=None, *, authenticated=True, credential=None, method=None) -> dict:
         headers = {"Content-Type": "application/json"}
         if authenticated:
             headers["Authorization"] = f"Bearer {credential or token}"
@@ -177,7 +177,15 @@ def main():
             method=method,
         )
         with opener.open(request, timeout=10) as response:
-            return None if response.status == 204 else json.load(response)
+            if response.status == 204:
+                return {}
+            try:
+                body = json.load(response)
+            except (ValueError, RecursionError):
+                raise RuntimeError("Expected a valid API JSON response") from None
+            if not isinstance(body, dict):
+                raise RuntimeError("Expected an API response object")
+            return body
 
     def rejected(path, status, *, credential=None):
         try:

@@ -10,6 +10,7 @@ from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any, Literal, overload
 
 import httpx
 import pytest
@@ -99,6 +100,18 @@ def _command(data_dir, *arguments, url=None):
     if url is not None:
         command += ["--url", url]
     return command + list(arguments)
+
+
+@overload
+def _invoke(
+    data_dir, *arguments, url=None, token=None, input_text=None, success: Literal[True] = True
+) -> Any: ...
+
+
+@overload
+def _invoke(
+    data_dir, *arguments, url=None, token=None, input_text=None, success: Literal[False]
+) -> subprocess.CompletedProcess[str]: ...
 
 
 def _invoke(data_dir, *arguments, url=None, token=None, input_text=None, success=True):
@@ -318,7 +331,17 @@ def test_cli_export_restore_and_online_authority_backup(running_authority, tmp_p
             token=destination["token"],
         )
         assert len(found["results"]) == 1
-        episode = found["results"][0]
+        hit = found["results"][0]
+        assert "metadata" not in hit and "actor_id" not in hit
+        episode = _invoke(
+            destination_dir,
+            "get",
+            hit["id"],
+            "--select",
+            f"{hit['world_id']}:{hit['scope_id']}",
+            url=destination_url,
+            token=destination["token"],
+        )
         assert episode["actor_id"] == "bob" and episode["world_id"] == destination_world
         assert (
             episode["metadata"]["memory_worlds_origin"]["episode_id"] == captured["episode"]["id"]
@@ -396,6 +419,7 @@ async def test_real_stdio_mcp_client_captures_into_same_http_authority(running_a
             "memory_discover",
             "memory_worlds",
             "memory_search",
+            "memory_get",
             "memory_capture",
             "memory_publish",
             "memory_mounts",
@@ -436,7 +460,19 @@ async def test_real_stdio_mcp_client_captures_into_same_http_authority(running_a
             },
         )
         assert not found.is_error
-        assert found.structured_content["results"][0]["source_id"] == "stdio-mcp-1"
+        hit = found.structured_content["results"][0]
+        assert hit["source_id"] == "stdio-mcp-1" and "content" not in hit
+        opened = await client.call_tool(
+            "memory_get",
+            {
+                "id": hit["id"],
+                "scopes": [
+                    {"world_id": hit["world_id"], "scope_id": hit["scope_id"]},
+                ],
+            },
+        )
+        assert not opened.is_error
+        assert opened.structured_content["agent_id"] == "mcp-agent"
     found = _invoke(
         data_dir,
         "search",
@@ -447,4 +483,4 @@ async def test_real_stdio_mcp_client_captures_into_same_http_authority(running_a
         url=url,
         token=administrator,
     )
-    assert found["results"][0]["agent_id"] == "mcp-agent"
+    assert found["results"][0]["source_id"] == "stdio-mcp-1"

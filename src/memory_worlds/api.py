@@ -15,7 +15,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import __version__
 from .auth import AuthConfig, OIDCAuthenticator
-from .errors import MemoryError, Unauthorized, Unavailable
+from .curation import CurationRequest, CurationResult, CurationService
+from .errors import MemoryError, SourceIndexBuilding, Unauthorized, Unavailable
 from .identity_names import (
     CreateIdentity,
     IdentityKind,
@@ -36,6 +37,7 @@ from .models import (
     DelegateCredential,
     Episode,
     EpisodeInput,
+    GraphSearchResponse,
     ImportBatch,
     MembershipUpdate,
     Principal,
@@ -45,6 +47,8 @@ from .models import (
     ScopedPublication,
     ScopeFlow,
     SearchRequest,
+    SourceGetRequest,
+    SourceSearchResponse,
     UpdateAlias,
     UpdateScopeGrant,
     UserUpdate,
@@ -73,8 +77,10 @@ def create_app(
     mount_config=None,
     store=None,
     backups=None,
+    curation: CurationService | None = None,
 ) -> FastAPI:
     store = store or MemoryStore.from_env(data_dir)
+    curation = CurationService.from_env() if curation is None else curation
     identities = IdentityRegistry(store)
     lifecycle, retention = EpisodeLifecycle(store), RetentionEngine(store)
     backups = backups or BackupService.from_env(store)
@@ -142,10 +148,13 @@ def create_app(
 
     @app.exception_handler(MemoryError)
     async def memory_error(_request: Request, exc: MemoryError):
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
+        if isinstance(exc, SourceIndexBuilding):
+            headers["Retry-After"] = "0"
         return JSONResponse(
             status_code=exc.status,
             content={"error": exc.code, "detail": str(exc)},
-            headers={"WWW-Authenticate": "Bearer"} if exc.status == 401 else None,
+            headers=headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -171,7 +180,7 @@ def create_app(
             return auth.authenticate(token)
         raise Unauthorized("credential is invalid or revoked")
 
-    User = Annotated[Principal, Depends(principal)]
+    authenticated = Depends(principal)
 
     def is_ready():
         if not app.state.started or any(task.done() for task in app.state.workers):
@@ -183,7 +192,7 @@ def create_app(
             return False
 
     @app.get("/metrics", include_in_schema=False)
-    def prometheus(user: User):
+    def prometheus(user: Principal = authenticated):
         with store._control() as db:
             store._admin(db, user)
         ready = is_ready()
@@ -191,15 +200,15 @@ def create_app(
         return Response(body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.get("/v1/authority/backups")
-    def authority_backups(user: User):
+    def authority_backups(user: Principal = authenticated):
         return backups.list(user)
 
     @app.post("/v1/authority/backups", status_code=201)
-    def create_authority_backup(body: BackupRequest, user: User):
+    def create_authority_backup(body: BackupRequest, user: Principal = authenticated):
         return backups.create(user, body)
 
     @app.get("/v1/authority/backups/{artifact_id}")
-    def download_authority_backup(artifact_id: UUID, user: User):
+    def download_authority_backup(artifact_id: UUID, user: Principal = authenticated):
         source, size = backups.open(user, artifact_id)
 
         def chunks():
@@ -218,27 +227,33 @@ def create_app(
         )
 
     @app.post("/v1/worlds/{world_id}/scopes/{scope_id}/lifecycle/preview")
-    def preview_lifecycle(world_id: str, scope_id: UUID, body: LifecycleRequest, user: User):
+    def preview_lifecycle(
+        world_id: str, scope_id: UUID, body: LifecycleRequest, user: Principal = authenticated
+    ):
         return lifecycle.preview(user, world_id, scope_id, body)
 
     @app.post("/v1/worlds/{world_id}/scopes/{scope_id}/lifecycle")
-    def apply_lifecycle(world_id: str, scope_id: UUID, body: LifecycleRequest, user: User):
+    def apply_lifecycle(
+        world_id: str, scope_id: UUID, body: LifecycleRequest, user: Principal = authenticated
+    ):
         return lifecycle.apply(user, world_id, scope_id, body)
 
     @app.get("/v1/worlds/{world_id}/scopes/{scope_id}/lifecycle/{operation_id}")
-    def lifecycle_receipt(world_id: str, scope_id: UUID, operation_id: UUID, user: User):
+    def lifecycle_receipt(
+        world_id: str, scope_id: UUID, operation_id: UUID, user: Principal = authenticated
+    ):
         return lifecycle.receipt(user, world_id, scope_id, operation_id)
 
     @app.post("/v1/retention/preview")
-    def preview_retention(body: RetentionRequest, user: User):
+    def preview_retention(body: RetentionRequest, user: Principal = authenticated):
         return retention.preview(user, body)
 
     @app.post("/v1/retention")
-    def apply_retention(body: RetentionRequest, user: User):
+    def apply_retention(body: RetentionRequest, user: Principal = authenticated):
         return retention.apply(user, body)
 
     @app.get("/v1/retention/{operation_id}")
-    def retention_receipt(operation_id: UUID, user: User):
+    def retention_receipt(operation_id: UUID, user: Principal = authenticated):
         return retention.receipt(user, operation_id)
 
     @app.get("/healthz")
@@ -252,7 +267,7 @@ def create_app(
         return {"status": "ready"}
 
     @app.get("/v1/me")
-    def me(user: User):
+    def me(user: Principal = authenticated):
         return {
             **user.model_dump(mode="json"),
             "authority_id": store.authority_id,
@@ -260,84 +275,100 @@ def create_app(
         }
 
     @app.get("/v1/worlds", response_model=list[World])
-    def worlds(user: User):
+    def worlds(user: Principal = authenticated):
         return store.list_worlds(user)
 
     @app.get("/v1/identities/{kind}", response_model=list[NamedIdentity])
-    def named_identities(kind: IdentityKind, user: User):
+    def named_identities(kind: IdentityKind, user: Principal = authenticated):
         return identities.list(user, kind)
 
     @app.post("/v1/identities/{kind}", response_model=NamedIdentity, status_code=201)
-    def register_identity(kind: IdentityKind, body: CreateIdentity, user: User):
+    def register_identity(
+        kind: IdentityKind, body: CreateIdentity, user: Principal = authenticated
+    ):
         return identities.create(user, kind, body)
 
     @app.get("/v1/identities/{kind}/resolve", response_model=NamedIdentity)
-    def resolve_named_identity(kind: IdentityKind, reference: str, user: User):
+    def resolve_named_identity(kind: IdentityKind, reference: str, user: Principal = authenticated):
         return identities.resolve(user, kind, reference)
 
     @app.get("/v1/identities/{kind}/{identity_id}", response_model=NamedIdentity)
-    def named_identity(kind: IdentityKind, identity_id: UUID, user: User):
+    def named_identity(kind: IdentityKind, identity_id: UUID, user: Principal = authenticated):
         return identities.get(user, kind, identity_id)
 
     @app.patch("/v1/identities/{kind}/{identity_id}", response_model=NamedIdentity)
-    def rename_identity(kind: IdentityKind, identity_id: UUID, body: UpdateIdentity, user: User):
+    def rename_identity(
+        kind: IdentityKind, identity_id: UUID, body: UpdateIdentity, user: Principal = authenticated
+    ):
         return identities.update(user, kind, identity_id, body)
 
     @app.post("/v1/worlds", response_model=World, status_code=201)
-    def create_world(body: CreateWorld, user: User):
+    def create_world(body: CreateWorld, user: Principal = authenticated):
         return store.create_world(user, body)
 
     @app.put("/v1/worlds/{world_id}/alias", response_model=World)
-    def world_alias(world_id: str, body: UpdateAlias, user: User):
+    def world_alias(world_id: str, body: UpdateAlias, user: Principal = authenticated):
         return store.set_world_alias(user, world_id, body)
 
     @app.post("/v1/credentials", status_code=201)
-    def credentials(body: CreateToken, user: User):
+    def credentials(body: CreateToken, user: Principal = authenticated):
         token = store.issue_token(user, body)
         return {"token": token, "credential_id": store.authenticate(token).credential_id}
 
     @app.delete("/v1/credentials/{credential_id}", status_code=204)
-    def revoke(credential_id: str, user: User):
+    def revoke(credential_id: str, user: Principal = authenticated):
         store.revoke_token(user, credential_id)
 
     @app.post("/v1/credentials/delegate", status_code=201)
-    def delegate(body: DelegateCredential, user: User):
+    def delegate(body: DelegateCredential, user: Principal = authenticated):
         return store.delegate_credential(user, body)
 
     @app.post("/v1/contexts", response_model=AgentContext, status_code=201)
-    def bind_context(body: BindContext, user: User):
+    def bind_context(body: BindContext, user: Principal = authenticated):
         return store.bind_context(user, body)
 
     @app.get("/v1/contexts/{context_id}", response_model=AgentContext)
-    def context(context_id: UUID, user: User):
+    def context(context_id: UUID, user: Principal = authenticated):
         return store.get_context(user, context_id)
 
+    @app.post("/v1/contexts/{context_id}/curation", response_model=CurationResult)
+    async def curate_context(
+        context_id: UUID, body: CurationRequest, user: Principal = authenticated
+    ):
+        return await curation.suggest(store, user, context_id, body)
+
     @app.get("/v1/worlds/{world_id}/scopes", response_model=list[Scope])
-    def scopes(world_id: str, user: User):
+    def scopes(world_id: str, user: Principal = authenticated):
         return store.list_scopes(user, world_id)
 
     @app.post("/v1/scopes/flow")
-    def scope_flow(body: ScopeFlow, user: User):
+    def scope_flow(body: ScopeFlow, user: Principal = authenticated):
         return {"allowed": store.scope_flow(user, body)}
 
     @app.post("/v1/worlds/{world_id}/scopes", response_model=Scope, status_code=201)
-    def create_scope(world_id: str, body: CreateScope, user: User):
+    def create_scope(world_id: str, body: CreateScope, user: Principal = authenticated):
         return store.create_scope(user, world_id, body)
 
     @app.get("/v1/worlds/{world_id}/scopes/{scope_id}", response_model=Scope)
-    def scope(world_id: str, scope_id: UUID, user: User):
+    def scope(world_id: str, scope_id: UUID, user: Principal = authenticated):
         return store.get_scope(user, world_id, scope_id)
 
     @app.put("/v1/worlds/{world_id}/scopes/{scope_id}/alias", response_model=Scope)
-    def scope_alias(world_id: str, scope_id: UUID, body: UpdateAlias, user: User):
+    def scope_alias(
+        world_id: str, scope_id: UUID, body: UpdateAlias, user: Principal = authenticated
+    ):
         return store.set_scope_alias(user, world_id, scope_id, body)
 
     @app.put("/v1/worlds/{world_id}/scopes/{scope_id}/grants", status_code=204)
-    def scope_grant(world_id: str, scope_id: UUID, body: UpdateScopeGrant, user: User):
+    def scope_grant(
+        world_id: str, scope_id: UUID, body: UpdateScopeGrant, user: Principal = authenticated
+    ):
         store.set_scope_grant(user, world_id, scope_id, body)
 
     @app.post("/v1/worlds/{world_id}/scopes/{scope_id}/episodes", response_model=Receipt)
-    def scoped_capture(world_id: str, scope_id: UUID, body: EpisodeInput, user: User):
+    def scoped_capture(
+        world_id: str, scope_id: UUID, body: EpisodeInput, user: Principal = authenticated
+    ):
         if body.scope_id not in {None, scope_id}:
             from .errors import Forbidden
 
@@ -345,67 +376,87 @@ def create_app(
         return store.capture(user, world_id, body.model_copy(update={"scope_id": scope_id}))
 
     @app.post("/v1/worlds/{world_id}/scopes/{scope_id}/imports", response_model=dict[str, int])
-    def scoped_import(world_id: str, scope_id: UUID, body: ImportBatch, user: User):
+    def scoped_import(
+        world_id: str, scope_id: UUID, body: ImportBatch, user: Principal = authenticated
+    ):
         return store.import_episodes(user, world_id, scope_id, body.episodes)
 
     @app.get("/v1/worlds/{world_id}/scopes/{scope_id}/episodes", response_model=list[Episode])
-    def scoped_episodes(world_id: str, scope_id: UUID, user: User, limit: int = 100):
+    def scoped_episodes(
+        world_id: str, scope_id: UUID, user: Principal = authenticated, limit: int = 100
+    ):
         return store.list_episodes(user, world_id, scope_id=scope_id, limit=limit)
 
     @app.get(
         "/v1/worlds/{world_id}/scopes/{scope_id}/episodes/{episode_id}", response_model=Episode
     )
-    def scoped_episode(world_id: str, scope_id: UUID, episode_id: str, user: User):
+    def scoped_episode(
+        world_id: str, scope_id: UUID, episode_id: str, user: Principal = authenticated
+    ):
         return store.get_episode(user, world_id, episode_id, scope_id=scope_id)
 
     @app.post("/v1/worlds/{world_id}/scopes/{scope_id}/publications", response_model=Receipt)
-    def scoped_publication(world_id: str, scope_id: UUID, body: ScopedPublication, user: User):
+    def scoped_publication(
+        world_id: str, scope_id: UUID, body: ScopedPublication, user: Principal = authenticated
+    ):
         return store.publish_scope(user, world_id, scope_id, body)
 
     @app.get("/v1/worlds/{world_id}/scopes/{scope_id}/snapshot")
-    def scoped_snapshot(world_id: str, scope_id: UUID, user: User):
+    def scoped_snapshot(world_id: str, scope_id: UUID, user: Principal = authenticated):
         return store.snapshot(user, world_id, scope_id=scope_id)
 
     @app.get("/v1/worlds/{world_id}/scopes/{scope_id}/status")
-    def scoped_status(world_id: str, scope_id: UUID, user: User):
+    def scoped_status(world_id: str, scope_id: UUID, user: Principal = authenticated):
         return status(world_id, user, scope_id)
 
     @app.get("/v1/users")
-    def users(user: User):
+    def users(user: Principal = authenticated):
         return store.list_users(user)
 
     @app.patch("/v1/users/{user_id}", status_code=204)
-    def update_user(user_id: str, body: UserUpdate, user: User):
+    def update_user(user_id: str, body: UserUpdate, user: Principal = authenticated):
         store.set_user_enabled(user, user_id, body.enabled)
 
     @app.get("/v1/worlds/{world_id}/memberships")
-    def memberships(world_id: str, user: User):
+    def memberships(world_id: str, user: Principal = authenticated):
         return store.list_memberships(user, world_id)
 
     @app.put("/v1/worlds/{world_id}/memberships/{user_id}", status_code=204)
-    def update_membership(world_id: str, user_id: str, body: MembershipUpdate, user: User):
+    def update_membership(
+        world_id: str, user_id: str, body: MembershipUpdate, user: Principal = authenticated
+    ):
         store.set_membership(user, world_id, user_id, body.role)
 
     @app.post("/v1/worlds/{world_id}/episodes", response_model=Receipt)
-    def capture(world_id: str, body: EpisodeInput, user: User):
+    def capture(world_id: str, body: EpisodeInput, user: Principal = authenticated):
         return store.capture(user, world_id, body)
 
     @app.get("/v1/worlds/{world_id}/episodes/{episode_id}", response_model=Episode)
-    def episode(world_id: str, episode_id: str, user: User, scope_id: UUID | None = None):
+    def episode(
+        world_id: str,
+        episode_id: str,
+        user: Principal = authenticated,
+        scope_id: UUID | None = None,
+    ):
         return store.get_episode(user, world_id, episode_id, scope_id=scope_id)
 
     @app.get("/v1/worlds/{world_id}/episodes", response_model=list[Episode])
-    def episodes(world_id: str, user: User, scope_id: UUID | None = None, limit: int = 100):
+    def episodes(
+        world_id: str,
+        user: Principal = authenticated,
+        scope_id: UUID | None = None,
+        limit: int = 100,
+    ):
         return store.list_episodes(user, world_id, scope_id=scope_id, limit=limit)
 
     @app.post("/v1/worlds/{world_id}/publications", response_model=Receipt)
-    def publish(world_id: str, body: Publication, user: User):
+    def publish(world_id: str, body: Publication, user: Principal = authenticated):
         # Intentionally narrow input: publication never dereferences private evidence.
         data = EpisodeInput(**body.model_dump(), source_type="publication")
         return store.capture(user, world_id, data, shared=True)
 
     @app.get("/v1/worlds/{world_id}/status")
-    def status(world_id: str, user: User, scope_id: UUID | None = None):
+    def status(world_id: str, user: Principal = authenticated, scope_id: UUID | None = None):
         world = store.get_world(user, world_id, scope_id=scope_id)
         episodes = store.list_episodes(user, world_id, scope_id=scope_id)
         counts: dict[str, int] = {}
@@ -416,49 +467,61 @@ def create_app(
             result["scope"] = store.get_scope(user, world_id, scope_id)
         return result
 
-    @app.post("/v1/search")
-    async def search(body: SearchRequest, user: User):
+    @app.post("/v1/search", response_model=SourceSearchResponse | GraphSearchResponse)
+    async def search(body: SearchRequest, user: Principal = authenticated):
         # Authorize the entire selection before any backend is queried.
         selections = [(wid, body.scope_id) for wid in body.world_ids]
         selections.extend((s.world_id, s.scope_id) for s in body.scopes)
-        selected = [
-            store.get_world(user, wid, scope_id=sid) for wid, sid in dict.fromkeys(selections)
-        ]
+
+        def selected_worlds():
+            return [
+                store.get_world(user, wid, scope_id=sid) for wid, sid in dict.fromkeys(selections)
+            ]
+
         if body.mode == "source":
-            rows = await asyncio.to_thread(
-                store.search,
-                user,
-                body.world_ids,
-                body.query,
-                body.limit,
-                scope_id=body.scope_id,
-                scopes=body.scopes,
-            )
-            return {"mode": "source", "results": rows, "worlds": selected}
+
+            def source_search():
+                # Store search authorizes the full selection before opening any scope journal.
+                rows = store.search(
+                    user,
+                    body.world_ids,
+                    body.query,
+                    body.limit,
+                    scope_id=body.scope_id,
+                    scopes=body.scopes,
+                )
+                return SourceSearchResponse(mode="source", results=rows, worlds=selected_worlds())
+
+            return await asyncio.to_thread(source_search)
+        selected = selected_worlds()
         if graph is None:
             raise Unavailable("graph processing is not configured; source search is available")
         kwargs = {"include_entities": True} if body.include_entities else {}
         results = await graph.search(selected, body.query, body.limit, **kwargs)
         return {"mode": "graph", "results": results, "worlds": selected}
 
+    @app.post("/v1/sources/get", response_model=Episode)
+    def source_get(body: SourceGetRequest, user: Principal = authenticated):
+        return store.get_source(user, body.id, body.scopes)
+
     @app.get("/v1/mounts", response_model=list[MountView])
-    def mounts(user: User):
+    def mounts(user: Principal = authenticated):
         return router.list_mounts(user)
 
     @app.post("/v1/router/search")
-    async def routed_search(body: RouterSearch, user: User):
+    async def routed_search(body: RouterSearch, user: Principal = authenticated):
         return await router.search(user, body)
 
     @app.post("/v1/router/publications", response_model=Delivery, status_code=202)
-    def routed_publication(body: RoutedPublication, user: User):
+    def routed_publication(body: RoutedPublication, user: Principal = authenticated):
         return router.publish(user, body)
 
     @app.get("/v1/router/deliveries", response_model=list[Delivery])
-    def deliveries(user: User):
+    def deliveries(user: Principal = authenticated):
         return router.deliveries(user)
 
     @app.post("/v1/router/deliveries/{delivery_id}/retry", response_model=Delivery)
-    def retry_delivery(delivery_id: str, user: User):
+    def retry_delivery(delivery_id: str, user: Principal = authenticated):
         return router.retry(user, delivery_id)
 
     return app

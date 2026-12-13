@@ -92,7 +92,7 @@ const SENTIMENT = [
 ];
 
 /** Conservative deterministic exclusions. These take precedence over a shareable marker. */
-export function sharingBlocked(text: string, settings: SharingSettings): boolean {
+export function sharingBlocked(text: string, settings: Pick<SharingSettings, "excludedTopics">): boolean {
   if (!scalarText(text) || !text.trim()) return true;
   const normalized = text.normalize("NFKC");
   const folded = normalized.toLowerCase();

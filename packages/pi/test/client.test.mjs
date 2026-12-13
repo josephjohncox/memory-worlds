@@ -134,6 +134,63 @@ test("local results outside the explicit selected world and scope are rejected",
   await assert.rejects(client.searchScopes([selection], "word", "source", 5), /unselected scope/);
 });
 
+const authority = "a".repeat(32), episodeId = "0123456789abcdef0123456789abcdef";
+const sourceWorld = { ...world, authority_id: authority };
+const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: "private", authority_id: authority, scope_id: selection.scope_id, occurred_at: "2026-05-01T10:00:00Z", world_name: "Private", scope_name: "Notes", snippet: "\u2026lexical evidence\u2026" };
+const sourceReply = row => reply({ mode: "source", worlds: [sourceWorld], results: [row] });
+
+test("source search accepts only the bounded current SourceHit", async () => {
+  const ok = new MemoryWorldsClient("http://localhost", async () => "secret", async () => sourceReply(sourceRow));
+  const found = await ok.searchScopes([selection], "lexical", "source", 5);
+  assert.equal(found.results[0].id, episodeId);
+  assert.equal(found.results[0].snippet, sourceRow.snippet);
+  const rejected = [
+    { ...sourceRow, content: "full old episode text" },
+    { ...sourceRow, metadata: {} },
+    { ...sourceRow, snippet: "x".repeat(321) },
+    { ...sourceRow, snippet: "" },
+    { ...sourceRow, id: "short" },
+    { ...sourceRow, id: episodeId.toUpperCase() },
+    { ...sourceRow, authority_id: "b".repeat(32) },
+    { ...sourceRow, occurred_at: "2026-05-01T10:00:00" },
+    { ...sourceRow, extra: 1 },
+    { ...sourceRow, scope_name: undefined },
+    { ...world, ...selection, id: episodeId, record_type: "source", content: "old Episode", source_id: "s", sequence: 1, digest: "d" },
+  ];
+  for (const row of rejected) {
+    const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => sourceReply(row));
+    await assert.rejects(client.searchScopes([selection], "lexical", "source", 5), /Source hit|Invalid|Invalid Memory Worlds response/);
+  }
+});
+
+test("mounted source hits use the same strict SourceHit plus the mount", async () => {
+  const mounted = { ...sourceRow, mount_id: "team" };
+  const reply1 = row => async () => reply({ results: [row], failures: [], complete: true });
+  const ok = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(mounted)).searchMounts(["team"], "word", "source", 5);
+  assert.equal(ok.complete, true);
+  assert.equal(ok.results[0].mount_id, "team");
+  for (const row of [sourceRow, { ...mounted, content: "full" }, { ...mounted, snippet: "y".repeat(321) }]) {
+    const result = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(row)).searchMounts(["team"], "word", "source", 5);
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.results, []);
+  }
+});
+
+test("getSource sends only explicit scopes and verifies the returned episode", async () => {
+  const requests = [];
+  const episode = { ...world, ...selection, id: episodeId, content: "the original", occurred_at: "2026-05-01T10:00:00Z", source_id: "note-1", sequence: 1, digest: "d" };
+  const make = body => new MemoryWorldsClient("http://localhost", async () => "secret", async (url, options) => { requests.push({ url, body: JSON.parse(options.body) }); return reply(body); });
+  assert.equal((await make(episode).getSource(episodeId, [selection])).content, "the original");
+  assert.equal(requests[0].url, "http://localhost/v1/sources/get");
+  assert.deepEqual(requests[0].body, { id: episodeId, scopes: [selection] });
+  await assert.rejects(make({ ...episode, id: "f".repeat(32) }).getSource(episodeId, [selection]), /does not match/);
+  await assert.rejects(make({ ...episode, scope_id: "00000000-0000-4000-8000-0000000000ff" }).getSource(episodeId, [selection]), /outside the submitted scopes/);
+  const before = requests.length;
+  await assert.rejects(make(episode).getSource("not-an-id", [selection]), /32-character/);
+  await assert.rejects(make(episode).getSource(episodeId, []), /explicit scopes/);
+  assert.equal(requests.length, before);
+});
+
 test("configuration defaults to no capture/retrieval and rejects plaintext credentials", () => {
   const config = parseConfig({}, {}, "/users/alice");
   assert.equal(config.automaticCapture, false);

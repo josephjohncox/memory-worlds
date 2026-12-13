@@ -32,7 +32,7 @@ configuration and discovery; keep tokens out of prompts and logs.
 from datetime import UTC, datetime
 
 from memory_worlds.client import Client
-from memory_worlds.models import EpisodeInput, ScopeSelection, SearchRequest
+from memory_worlds.models import EpisodeInput, ScopeSelection, SearchRequest, SourceGetRequest
 
 selection = ScopeSelection(world_id=world_id, scope_id=scope_id)
 with Client(service_url, agent_token) as client:
@@ -48,12 +48,21 @@ with Client(service_url, agent_token) as client:
             role="user",
         ),
     )
-    results = client.search(SearchRequest(scopes=[selection], query="ceramic"))
+    hits = client.search(SearchRequest(scopes=[selection], query="ceramic", mode="source"))
+    if hits["results"]:
+        original = client.get_source(
+            SourceGetRequest(id=hits["results"][0]["id"], scopes=[selection])
+        )
 ```
 
 Reuse the original source ID and timestamp on retries. A capture receipt confirms
 source storage and reports `replayed`; Graphiti extraction completes separately.
-Search uses Graphiti by default; set `mode="source"` for durable source text.
+Search uses Graphiti by default. Set `mode="source"` for ranked source snippets
+without full episode text. `POST /v1/sources/get` opens one episode in the
+explicitly submitted scopes.
+
+The CLI uses the same two steps: `memory-worlds search --source ceramic --select WORLD:SCOPE`,
+then `memory-worlds get EPISODE_ID --select WORLD:SCOPE`.
 
 For scoped children, use the [delegation example](reference/scopes.md#create-and-delegate).
 The [scope reference](reference/scopes.md) also covers contexts, aliases,
@@ -81,7 +90,8 @@ daemon; the stdio process opens no storage and grants no additional permissions.
 | Tools | Purpose |
 | --- | --- |
 | `memory_discover`, `memory_worlds`, `memory_scopes`, `memory_mounts` | Discover the caller's visible metadata |
-| `memory_search`, `memory_remote_search`, `memory_episodes` | Retrieve selected evidence |
+| `memory_search`, `memory_remote_search` | Search selected evidence. Set `graph: false` for keyword snippets. |
+| `memory_get`, `memory_episodes` | Open one local original in explicit scopes, or list recent episodes |
 | `memory_capture`, `memory_publish` | Save or explicitly publish selected text |
 | `memory_bind_context`, `memory_context`, `memory_scope_status` | Bind context or inspect scoped state |
 | `memory_scope_flow` | Check live audience containment for selected read scopes and a write target |

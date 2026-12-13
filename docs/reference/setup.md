@@ -55,6 +55,42 @@ ports must differ and bind `127.0.0.1`. Setup refuses a remote Docker context.
 It does not install system packages, trust source automatically, change your
 shell or register a background service unless you request service installation.
 
+### Suggestion review
+
+Suggestion review is off unless `[curation]` is present. Labels never write,
+publish, grant access, or choose a destination. Saving a suggestion remains a
+separate user action into the context's current private write scope.
+
+```toml
+[curation]
+mode = "rules"
+```
+
+`rules` labels only explicit markers: `Remember globally:`,
+`Remember for project @alias:`, `Remember for agent @alias:`, and
+`Review for memory:`. Hedged, sensitive, secret, opted-out, and instructional
+text is omitted. `ollama` instead calls one explicit local model:
+
+```toml
+[curation]
+mode = "ollama"
+model = "your-local-model"
+origin = "http://127.0.0.1:11434"
+```
+
+`origin` must be a numeric loopback HTTP URL. The daemon rejects cloud models
+reported by Ollama and does not reuse extraction credentials. Disable Ollama
+cloud features (for example, `OLLAMA_NO_CLOUD=1`) if curation must stay on-device.
+A loopback URL alone cannot control what Ollama sends elsewhere. Project and agent aliases are not
+server settings. A request may include `project_scope` only when that canonical
+scope is already one of the context's bound read scopes; the live alias of that
+scope is the only project alias. The agent alias comes from the named agent
+identity on the context. A model label of `project` or `agent` without that
+matching bound context is returned as `review`.
+
+The daemon receives `MEMORY_WORLDS_CURATION_MODE`, plus the model and origin
+for Ollama. It does not receive a curation API key.
+
 For hybrid mode, set `mode = "hybrid"` before first apply and add:
 
 ```toml

@@ -43,9 +43,9 @@ Create `~/.pi/agent/memory-worlds.json` with explicit world/scope UUIDs or `@ali
 
 Replace each example with an authorized identifier. References such as
 `{"world_id":"@personal","scope_id":"@notes"}` resolve against live visible
-service objects when a session starts. The session stores canonical IDs; renaming
-an alias cannot silently retarget existing chat state. Missing or ambiguous aliases
-fail explicitly. `project` and `global` remain explicit graph bindings; the
+service objects on first use. The session stores canonical IDs after resolution.
+Renaming an alias cannot retarget a resolved selection in an existing chat.
+Missing or ambiguous aliases fail explicitly. `project` and `global` remain explicit graph bindings; the
 extension never derives authority from a directory or repository name.
 
 Store the agent credential in a private regular file (`chmod 600`). Tokens are read
@@ -81,6 +81,7 @@ resolve to absolute paths. This is user configuration, never project-local.
 | `correctionHints` | `true`; show likely correction/preference hints |
 | `reviewCorrections` | `false`; requires a host-supplied review callback |
 | `sharing` | Unset; classifier policy, enabled per chat by the user |
+| `curationSuggestions` | `false`; review-only suggestions. Requires a loopback `url` and a private `writeScope` |
 | `cliPath` | `memory-worlds`; trusted local Python CLI for directory import |
 
 Retrieval permits `source` or `graph`, a limit of 1–20 and `maxChars` of
@@ -149,8 +150,19 @@ connectivity, capture policy, exposure warnings and sharing mode. Use
 deliveries. Expand evidence messages to inspect authority/world/scope/source
 attribution.
 
-See the [startup audit](pi-startup.md) for measurements and a reproducible
-`mise run pi:startup:audit` command.
+Startup and ordinary chat do not depend on the service. Session start restores only
+local state and makes no HTTP request; the status bar shows `memory: not connected`
+until the first explicit command or model tool call that needs the service verifies
+it once for that session (concurrent first uses share the attempt, and a failed
+attempt is retried on the next explicit use without `/reload`). With retrieval,
+automatic capture, chat sharing, curation suggestions and correction review off,
+prompts, turn ends, compaction and shutdown make no memory request. Curation
+suggestions run outside those hooks. Other opt-in automation can wait for the
+service when it runs. `/memory capture off`,
+`target off`, `sharing private|status|pending|dismiss`, `spool status` and `help`
+work without a daemon. See the [startup audit](pi-startup.md) for the contract, a
+reproducible `mise run pi:startup:audit` command, and historical measurements of
+the earlier eager design.
 
 | Command | Behavior |
 | --- | --- |
@@ -172,8 +184,10 @@ See the [startup audit](pi-startup.md) for measurements and a reproducible
 | `/memory capture on` | Capture future user/assistant text after authorization |
 | `/memory capture off` | Stop automatic capture |
 | `/memory capture TEXT` | Save an explicitly selected private note |
-| `/memory search QUERY` | Retrieve graph evidence |
-| `/memory source QUERY` | Retrieve durable source evidence explicitly |
+| `/memory suggestions` | List held curation suggestions after live credential, context and flow checks (`curationSuggestions` only) |
+| `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
+| `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope |
+| `/memory get EPISODE_ID` | Open one local original (32-character lowercase hex ID) in the currently selected read scopes; no scope arguments |
 | `/memory alias project WORLD SCOPE` | Bind the project alias; `global` binds the other alias |
 | `/memory share WORLD SCOPE TEXT` | Publish selected text to another local scope |
 | `/memory sharing review WORLD SCOPE` | Classify future messages into proposals for user approval |
@@ -189,8 +203,42 @@ See the [startup audit](pi-startup.md) for measurements and a reproducible
 | `/memory spool status` | Inspect the configured local queue |
 | `/memory spool drain` | Dispatch sources pinned to the current credential and authority |
 
-The model receives `memory_discover`, `memory_search`, `memory_capture`,
-`memory_status`, and `graph`.
+### Review-only curation suggestions
+
+With `"curationSuggestions": true`, a loopback service URL and a private `writeScope`,
+Pi can ask the service's own curation classifier (`POST /v1/contexts/{id}/curation`,
+off unless the operator enables it) for suggestions. The `agent_settled` hook only
+schedules work and returns at once, so an unreachable service never holds Pi's
+settle and no scheduled work keeps Pi alive by itself. It considers only the
+newest plain user message from a completed turn, up to 1,000 Unicode characters.
+It excludes cancelled turns, slash commands, images, and assistant or tool
+messages. Local checks skip sensitive text and opt-outs before connecting. When
+one request is in flight, Pi skips later candidates rather than queuing them.
+
+The job connects lazily, pins one credential, and checks the context, authority,
+private destination, a registered named agent (a random session UUID does not
+qualify), exposed scopes and flow before and after the request. Foreign or unknown
+exposure sends nothing. Pi sends `project_scope` only when the bound graph project
+is a current read selection and its audience permits flow to the private target.
+The service must return an exact, bounded excerpt from the user message.
+
+Proposals stay in memory (at most five). Nothing is displayed, appended to the
+session, injected into a prompt or sent as another turn. Session, tree, target,
+identity or exposure changes cancel or discard them. `/memory capture off` also
+clears held suggestions. `/memory suggestions` lists them
+only after a live recheck of credential, authority, context, branch and flow.
+`/memory remember ID` repeats the check and saves the exact excerpt to the current
+private target with `project: false` and the original message time and source
+reference. The label and any canonical project scope are recall metadata only.
+A retry after a lost acknowledgment repeats the same write. A label or classifier can neither publish, grant,
+choose a destination nor save. Only these two user commands exist; the model has no
+tool for either.
+
+The model receives `memory_discover`, `memory_search`, `memory_get`, `memory_capture`,
+`memory_status`, and `graph`. `memory_search` defaults to the same keyword source
+search as `/memory search` (`mode: "graph"` selects Graphiti); `memory_get` opens
+one local original by ID only within the user's selected read scopes and fails
+without a selection. Both are explicit reads: nothing is injected automatically.
 Publication requires a user command or a user-enabled sharing rule. A model tool
 cannot enable a rule or choose its destination. An explicit selected note remains
 available when automatic capture is off. See [chat sharing modes](../chat-sharing.md)
@@ -315,8 +363,16 @@ Capture defaults off. Automatic capture requires an explicit private `writeScope
 and consent through configuration or `/memory capture on`. Once captured, memory
 queues Graphiti extraction by default (`projectCaptured: true`). Set
 `projectCaptured: false` only for explicit source maintenance or recovery.
-`/memory search` and the memory search tool retrieve graph evidence by default;
-`/memory source` requests source records explicitly.
+`/memory search` ranks up to five source snippets (at most 320 characters each)
+from a per-scope keyword index and does not call the graph or a model. Each result
+shows the episode ID, timestamp, world/scope names and the scope IDs. Copy the ID
+into `/memory get`, which re-checks live authorization, shows the original up to
+`retrieval.maxChars` (default 8000) with an explicit truncation marker, and
+records the scope exposure before the text reaches you or the model. The open is
+discarded if Pi is cancelled, the session changes or the read selection changes
+while it is in flight. Remote mount snippets are labeled remote and are not
+opened locally. Search and open never run at Pi startup or on ordinary prompts.
+`/graph search` retrieves relationship evidence.
 
 Only future user/assistant text on the active branch is captured automatically.
 Images, thinking blocks and tool output are excluded. Original session/entry IDs,
@@ -338,11 +394,16 @@ Enqueue checks a 10,000-envelope and 64 MiB capacity. Matching immutable retries
 remain permitted when full. Use a local filesystem. A new credential never adopts
 another credential's pending sources automatically.
 
-Completed turns and precompaction flush capture with a five-second total budget.
-With a spool configured, shutdown only enqueues locally and performs no HTTP drain.
-A later healthy turn or `/memory spool drain` dispatches pending envelopes. Without
-it, persisted Pi session entries provide retry durability; `--no-session` provides
-no durability across process exit.
+After connection, capture at turn end and before compaction has a five-second
+budget. With a spool, shutdown of a connected session only enqueues locally. A
+session that never connected does no capture work at shutdown. When you reopen a
+persisted session, a healthy turn can capture entries from its saved window. If
+the profile changes before its aliases resolve, capture stops rather than sending
+those entries to a different destination.
+
+A later healthy turn or `/memory spool drain` sends queued envelopes. Without a
+spool, persisted Pi session entries support retry. With `--no-session`, the entries
+do not survive process exit.
 
 Pre-turn retrieval is separately opt-in. It requests at most 20 records and renders
 at most 32,000 characters. Evidence enters a labeled custom message; the extension
@@ -386,7 +447,8 @@ scopes and rejects inherited messages. Its fresh temporary cwd and agent directo
 use in-memory sessions/settings and load no ambient context files, extensions,
 skills, prompt templates, MCP, shell or filesystem tools. The model runtime is an
 explicit operator dependency. Normal children receive `memory_discover`, scoped
-memory search, and invocation-private capture tools. Discovery uses only the
+memory search (default source snippets), `memory_get` (only when the delegation
+has a read selection), and invocation-private capture tools. Discovery uses only the
 child's delegated credential: it reveals readable delegated scopes and the child's
 own private scope, without inheriting the parent's wider roster or remote mounts.
 Their token stays in a closure and is cleared
@@ -417,5 +479,8 @@ credential rotation, immutable retries, spool retention, branch exposure, select
 publication, isolated Pi sessions and validated review. RPC smokes load the actual
 Pi package and exercise a real authenticated Python daemon with SQLite. Set
 `MEMORY_WORLDS_SMOKE_PYTHON` to an installed Python interpreter containing Memory
-Worlds and uvicorn. The sharing smoke also exercises the actual Pi model registry
-with a synthetic provider. These smokes use synthetic data and no paid-model calls.
+Worlds and uvicorn. The service smoke uses the pinned Pi CLI by default. To test
+another local Pi build, set `MEMORY_WORLDS_SMOKE_PI_CLI` to its `dist/bundle/cli.js`.
+The smoke verifies that a fresh chat can recall an approved note on request,
+without injecting the note into a normal prompt. The service and sharing smokes
+use synthetic providers and do not call a real model.

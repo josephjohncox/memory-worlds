@@ -12,6 +12,7 @@ be new; receipts are created as private files. Start with the checks you need:
 | Check | What it exercises | Procedure |
 | --- | --- | --- |
 | Sharing controls | Explicit consent, exclusions, excerpt validation and negative controls | [Sharing](#sharing-controls) |
+| Suggestion review | Marker rules and exact excerpts against a synthetic hand-labeled fixture | [Curation](#suggestion-review) |
 | OIDC and networking | Device login, groups, discovery and enforced traffic policy | [Kind and OIDC](#isolated-kind-cluster-and-oidc) |
 | Graph extraction | Actual Graphiti/FalkorDB transport, scopes and provenance | [Graphiti](#graphiti-extraction-and-recall) |
 | Replicas and recovery | PostgreSQL fencing, pod replacement, backup and fresh-volume restore | [Deployment](#postgresql-replicas-and-lost-volume-recovery) |
@@ -26,6 +27,16 @@ mise run qualify:sharing -- --mode emulated --emulator labeled --output /tmp/sha
 The corpus includes technical knowledge, consent, sensitive topics, source
 attribution and hostile inputs. Deliberately unsafe and fabricated-span controls
 must fail. See the [corpus, controls and interpretation](reference/qualification.md#sharing-controls).
+
+## Suggestion review
+
+```sh
+mise run qualify:curation -- --output /tmp/curation-rules.json
+```
+
+The fixture scores deterministic marker rules only. It does not call a daemon or
+model and makes no claim about model accuracy. See
+[suggestion review](reference/qualification.md#suggestion-review).
 
 ## Isolated kind cluster and OIDC
 

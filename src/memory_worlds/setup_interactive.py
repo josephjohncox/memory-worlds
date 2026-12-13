@@ -23,7 +23,7 @@ from . import setup_wizard
 from .errors import MemoryError
 from .login import device_login
 from .models import World, WorldKind
-from .setup_config import CorporateSettings, ProviderSettings, SetupConfig
+from .setup_config import CorporateSettings, EmbeddingSettings, ProviderSettings, SetupConfig
 from .setup_files import (
     check_path,
     ensure_private_dir,
@@ -139,7 +139,11 @@ def _binding(config: SetupConfig) -> tuple[dict | None, bytes | None, bytes | No
     value = _json(data)
     if not isinstance(value, dict) or set(value) != _BINDING_FIELDS:
         raise MemoryError("Corporate connection binding is invalid")
-    if value.get("url") != config.corporate.url or value.get("token_file") != str(token_path):
+    if (
+        config.corporate is None
+        or value.get("url") != config.corporate.url
+        or value.get("token_file") != str(token_path)
+    ):
         raise MemoryError("Corporate connection URL or managed token path changed")
     previous = private_read(token_path, maximum=16386, managed=True)
     if value.get("token_sha256") != _hash(previous):
@@ -148,7 +152,7 @@ def _binding(config: SetupConfig) -> tuple[dict | None, bytes | None, bytes | No
 
 
 def _valid_binding(value: object, config: SetupConfig) -> bool:
-    if not isinstance(value, dict) or set(value) != _BINDING_FIELDS:
+    if config.corporate is None or not isinstance(value, dict) or set(value) != _BINDING_FIELDS:
         return False
     worlds = value.get("world_ids")
     return (
@@ -170,8 +174,11 @@ def _valid_binding(value: object, config: SetupConfig) -> bool:
 
 
 def _connection_intent(config: SetupConfig, data: bytes) -> dict:
+    corporate = config.corporate
+    if corporate is None:
+        raise MemoryError("Corporate connection requires a hybrid setup configuration")
     value = _json(data)
-    if isinstance(value, dict) and value.get("url") != config.corporate.url:
+    if isinstance(value, dict) and value.get("url") != corporate.url:
         raise MemoryError("Corporate connection URL changed; use a separate setup instance")
     if (
         not isinstance(value, dict)
@@ -179,7 +186,7 @@ def _connection_intent(config: SetupConfig, data: bytes) -> dict:
         or not isinstance(value.get("phase"), str)
         or value["phase"] not in {"prepared", "complete", "abandoned"}
         or value.get("instance") != config.instance
-        or value.get("url") != config.corporate.url
+        or value.get("url") != corporate.url
         or not _valid_binding(value.get("after_binding"), config)
     ):
         raise MemoryError("Corporate connection journal is invalid or belongs to another setup")
@@ -380,14 +387,18 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
     if recovery is not None:
         intent, config = recovery
         output_fn(f"Resuming the approved setup configuration for {output_path}.")
-        if config.corporate is not None:
+        corporate = config.corporate
+        if corporate is not None:
+            approved_identity = intent["identity"]
+            if approved_identity is None:
+                raise MemoryError("The approved wizard intent has no corporate identity")
 
             def resume_selection(identity, _worlds):
                 if any(
-                    identity[key] != intent["identity"][key] for key in ("authority_id", "user_id")
+                    identity[key] != approved_identity[key] for key in ("authority_id", "user_id")
                 ):
                     raise MemoryError("Corporate identity changed from the approved wizard intent")
-                return list(config.corporate.world_ids)
+                return list(corporate.world_ids)
 
             with setup_lock(config):
                 journal_path = config.path("connection.json")
@@ -401,7 +412,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
                                 candidate[key] != intent["identity"][key]
                                 for key in ("authority_id", "user_id")
                             )
-                            or candidate["world_ids"] != config.corporate.world_ids
+                            or candidate["world_ids"] != corporate.world_ids
                         ):
                             raise MemoryError(
                                 "Corporate binding differs from the approved wizard intent"
@@ -418,7 +429,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
                         binding[key] != intent["identity"][key]
                         for key in ("authority_id", "user_id")
                     )
-                    or binding["world_ids"] != config.corporate.world_ids
+                    or binding["world_ids"] != corporate.world_ids
                 ):
                     raise MemoryError("Corporate binding differs from the approved wizard intent")
                 connected = (
@@ -527,7 +538,10 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
                 raise MemoryError("API key path already exists; rerun and choose file")
             pending[key_file] = setup_wizard.hidden_key(secret_fn, kind)
         return ProviderSettings(
-            provider=selected, model=model, base_url=base, api_key_file=key_file
+            provider="openai" if selected == "openai" else "openai-compatible",
+            model=model,
+            base_url=base,
+            api_key_file=key_file,
         )
 
     extraction = provider("Extraction")
@@ -558,7 +572,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
             )
     config = SetupConfig(
         instance=instance,
-        mode=mode,
+        mode="hybrid" if mode == "hybrid" else "local",
         owner=owner,
         adopt_admin_file=adopt_admin_file,
         data_dir=data_dir,
@@ -566,7 +580,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
         port=port,
         graph_port=graph_port,
         extraction=extraction,
-        embedding=embedding.model_dump(),
+        embedding=EmbeddingSettings.model_validate(embedding.model_dump()),
         embedding_dimensions=dimensions,
         corporate=corporate,
         pi_profiles=pi_profiles,
@@ -622,6 +636,8 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
                     else "none; using external user token"
                 )
             )
+            if identity is None:
+                raise MemoryError("Review requires a verified corporate identity")
             output_fn(f"  Corporate authority: {identity['authority_id']}")
             output_fn(f"  Corporate user: {identity['user_id']}")
             output_fn(f"  Corporate credential ID: {identity['credential_id']}")
@@ -702,7 +718,9 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
                     raise MemoryError("Choose displayed corporate world numbers or none") from error
                 selected = list(dict.fromkeys(worlds[index - 1].id for index in indices))
         review(identity, selected)
-        config.corporate.world_ids = selected
+        if corporate is None:
+            raise MemoryError("World selection requires a corporate setup")
+        corporate.world_ids = selected
         persist(identity)
         return selected
 
@@ -711,6 +729,8 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
     else:
         review()
         persist()
+    if intent is None:
+        raise MemoryError("No approved setup intent was saved")
     setup_wizard.complete(output_path, intent)
     output_fn(f"Configuration saved to {output_path}. No daemon was initialized or started.")
     output_fn(

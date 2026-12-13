@@ -16,7 +16,7 @@ const published = [];
 const requests = [];
 const privateScope = "00000000-0000-4000-8000-000000000002", contextId = "00000000-0000-4000-8000-000000000003";
 const selected = { world_id: "private", scope_id: privateScope };
-const world = { scope_id: "00000000-0000-4000-8000-000000000001", id: "private", name: "Private", authority_id: "fixture-authority", kind: "personal", owner_id: "alice", created_at: "2026-10-20T00:00:00Z", projection_state: "disabled" };
+const world = { scope_id: "00000000-0000-4000-8000-000000000001", id: "private", name: "Private", authority_id: "c".repeat(32), kind: "personal", owner_id: "alice", created_at: "2026-10-20T00:00:00Z", projection_state: "disabled" };
 const daemon = createServer(async (request, response) => {
   assert.equal(request.headers.authorization, `Bearer ${token}`);
   requests.push(request.url);
@@ -30,7 +30,7 @@ const daemon = createServer(async (request, response) => {
   else if (request.url === "/v1/router/deliveries") response.end("[]");
   else if (request.url === "/v1/mounts") response.end(JSON.stringify([{ id: "team", name: "Team", url: "https://example.test", authority_id: "team-authority", world_ids: ["shared"], can_publish: true }]));
   else if (request.url === "/v1/scopes/flow") response.end(JSON.stringify({ allowed: true }));
-  else if (request.url === "/v1/search") response.end(JSON.stringify({ mode: "source", worlds: [world], results: [{ world_id: "private", scope_id: privateScope, id: "fixture-source", content: "fixture evidence" }] }));
+  else if (request.url === "/v1/search") response.end(JSON.stringify({ mode: "source", worlds: [world], results: [{ record_type: "source", id: "0123456789abcdef0123456789abcdef", source_id: "fixture-source", world_id: "private", authority_id: world.authority_id, scope_id: privateScope, occurred_at: world.created_at, world_name: "Private", scope_name: "Invocation", snippet: "fixture evidence" }] }));
   else if (request.url === "/v1/router/publications") {
     published.push(JSON.parse(body));
     response.statusCode = 202;
@@ -63,31 +63,39 @@ try {
   child.stderr.on("data", chunk => { stderr += chunk; });
   child.stdout.on("data", chunk => {
     output += chunk;
-    let newline;
-    while ((newline = output.indexOf("\n")) !== -1) {
+    let newline = output.indexOf("\n");
+    while (newline !== -1) {
       const line = output.slice(0, newline); output = output.slice(newline + 1);
-      if (!line.trim()) continue;
+      if (!line.trim()) { newline = output.indexOf("\n"); continue; }
       const message = JSON.parse(line); messages.push(message);
       if (message.id && message.type === "response") waiters.get(message.id)?.(message);
+      newline = output.indexOf("\n");
     }
   });
   const command = input => new Promise((resolve, reject) => {
     const id = `smoke-${++sequence}`;
     const timer = setTimeout(() => reject(new Error(`Pi RPC timeout: ${stderr}`)), 15000);
     waiters.set(id, response => { clearTimeout(timer); waiters.delete(id); resolve(response); });
-    child.stdin.write(JSON.stringify({ id, ...input }) + "\n");
+    child.stdin.write(`${JSON.stringify({ id, ...input })}\n`);
   });
   const commands = await command({ type: "get_commands" });
   assert.equal(commands.success, true, JSON.stringify(commands));
   assert(commands.data.commands.some(command => command.name === "memory"), "Native /memory command must load in Pi");
-  assert(messages.some(message => message.type === "extension_ui_request" && message.method === "setStatus" && message.statusKey === "memory-worlds" && message.statusText?.includes("memory: online")), "Memory indicator must use Pi's bottom status bar");
+  assert.deepEqual(requests, [], "Pi startup must make no Memory Worlds HTTP request");
+  const statuses = messages.filter(message => message.type === "extension_ui_request" && message.method === "setStatus" && message.statusKey === "memory-worlds");
+  assert(statuses.some(message => message.statusText?.includes("memory: not connected")), "Memory indicator must use Pi's bottom status bar");
+  assert(!statuses.some(message => message.statusText?.includes("memory: online")), "Startup must not claim an unverified connection");
   assert(!messages.some(message => message.type === "extension_ui_request" && message.method === "setWidget" && message.widgetLines?.length), "Memory must not render a widget above the input");
   assert.equal((await command({ type: "prompt", message: "/memory status" })).success, true);
+  assert(requests.includes("/v1/me") && requests.includes("/v1/worlds"), "The first explicit command initializes the service");
+  assert(messages.some(message => message.type === "extension_ui_request" && message.method === "setStatus" && message.statusKey === "memory-worlds" && message.statusText?.includes("memory: online")), "A verified connection updates the status bar");
   assert.equal((await command({ type: "prompt", message: "/memory capture native-runtime-fixture" })).success, true);
   assert.equal(captured.length, 1);
   assert.equal(captured[0].content, "native-runtime-fixture");
   assert.equal(captured[0].project, true);
-  assert.equal((await command({ type: "prompt", message: "/memory source fixture" })).success, true);
+  assert.equal((await command({ type: "prompt", message: "/memory search fixture" })).success, true);
+  assert(messages.some(message => message.type === "extension_ui_request" && message.method === "notify" && message.message?.includes("0123456789abcdef0123456789abcdef") && message.message.includes("fixture evidence") && message.message.includes(`private/${privateScope}`)), "Search must show a copyable episode ID, snippet and scope");
+  assert(!requests.includes("/v1/sources/get"), "Search never opens an original");
   assert.equal((await command({ type: "prompt", message: "/memory publish team shared selected-runtime-publication" })).success, true);
   assert.equal((await command({ type: "prompt", message: "/memory publish team shared selected-runtime-publication" })).success, true);
   assert.equal(published.length, 2);
@@ -102,7 +110,7 @@ try {
   assert(!JSON.stringify(messages).includes(token), "Credential must not appear in Pi session/RPC events");
   child.kill("SIGTERM");
   await once(child, "exit"); child = undefined;
-  console.log("Pi 1.3.0 runtime smoke passed: package loading, commands, bottom status bar, authenticated capture/search/publication, immutable publication retry, session metadata, shutdown.");
+  console.log("Pi 1.3.0 runtime smoke passed: package loading, zero-request startup, lazy first-command initialization, commands, bottom status bar, authenticated capture/search/publication, immutable publication retry, session metadata, shutdown.");
 } finally {
   child?.kill("SIGKILL");
   daemon.close();

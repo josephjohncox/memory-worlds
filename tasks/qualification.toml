@@ -12,6 +12,11 @@ depends = ["pi:build"]
 raw_args = true
 run = 'node scripts/qualify-sharing.mjs'
 
+["qualify:curation"]
+description = "Score curation suggestions against a synthetic hand-labeled fixture"
+raw_args = true
+run = 'uv run --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- python scripts/qualify-curation.py'
+
 ["qualify:graph"]
 description = "Exercise real Graphiti extraction and recall with a deterministic local provider"
 raw_args = true

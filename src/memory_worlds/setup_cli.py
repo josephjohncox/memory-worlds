@@ -111,6 +111,13 @@ def plan_setup(config: SetupConfig) -> dict:
         "apply": "requires stopped local API; retains private credentials and canonical IDs",
         "run": "foreground API; Ctrl-C leaves owned graph running; down retains graph data",
         "profiles": {"pi": config.pi_profiles, "mcp": config.mcp_profiles},
+        "curation": None
+        if config.curation is None
+        else {
+            "mode": config.curation.mode,
+            "model": config.curation.model,
+            "origin": config.curation.origin if config.curation.mode == "ollama" else None,
+        },
         "authentication_effects": (
             "corporate connect and authenticated probes can establish sessions and reconcile "
             "the user's private work identity and group memberships"

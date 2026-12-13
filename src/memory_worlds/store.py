@@ -35,6 +35,7 @@ from memory_worlds.models import (
     Receipt,
     Role,
     ScopeKind,
+    SourceHit,
     UpdateAlias,
     World,
     WorldKind,
@@ -499,6 +500,8 @@ class MemoryStore(ScopedStore):
                     admin=False,
                 )
                 self._principal(db, principal)
+            else:
+                principal = None
             if group_mappings:
                 if issued_at is None:
                     raise Unauthorized("Mapped identity groups require a signed issued-at time")
@@ -581,7 +584,7 @@ class MemoryStore(ScopedStore):
                     text(f"INSERT INTO {self._table(db, 'memberships')} VALUES (:p0,:p1,:p2,:p3)"),
                     {"p0": user_id, "p1": world_id, "p2": role.value, "p3": "oidc:" + issuer},
                 )
-            if session is not None:
+            if principal is not None:
                 return principal
             credential_id = uuid4().hex
             agent_id = "oidc"
@@ -706,7 +709,9 @@ class MemoryStore(ScopedStore):
                 .mappings()
                 .fetchone()
             )
-        return self._hydrate(row)
+            if row is None:
+                raise NotFound("World not found")
+            return self._hydrate(row)
 
     def _authorized(
         self, db: Connection, principal: Principal, world_id: str, write: bool = False
@@ -800,6 +805,8 @@ class MemoryStore(ScopedStore):
                 .mappings()
                 .fetchone()
             )
+        if projection is None:
+            raise NotFound("Source projection is missing")
         return World(
             **dict(row),
             generation=projection["generation"],
@@ -973,6 +980,8 @@ class MemoryStore(ScopedStore):
             .mappings()
             .fetchone()
         )
+        if row is None:
+            raise Conflict("Captured episode is missing")
         return Receipt(episode=self._episode(row, world_id))
 
     def capture(
@@ -1042,30 +1051,18 @@ class MemoryStore(ScopedStore):
         limit: int = 10,
         scope_id=None,
         scopes=None,
-    ) -> list[Episode]:
-        if not 1 <= limit <= 100:
-            raise ValueError("Search limit must be between 1 and 100")
-        selections = [(world_id, scope_id) for world_id in world_ids]
-        selections.extend((selection.world_id, selection.scope_id) for selection in (scopes or []))
-        selected = set()
-        with self._control() as db:
-            self._principal(db, principal)
-            for world_id, sid in selections:
-                scope = self._scope_authorized(db, principal, world_id, sid)
-                selected.add((world_id, scope["id"]))
-        words = query.casefold().split()
-        if not words:
-            return []
-        matches = []
-        for world_id, sid in selected:
-            with self._world_db(world_id, sid) as db:
-                table = self._table(db, "episodes")
-                statement = select(table).where(lifecycle.visible_clause(self, db, table))
-                for row in db.execute(statement.order_by(table.c.sequence.desc())).mappings():
-                    content = json.loads(row["payload"])["content"].casefold()
-                    if all(word in content for word in words):
-                        matches.append(self._episode(row, world_id))
-        return sorted(matches, key=lambda episode: episode.received_at, reverse=True)[:limit]
+    ) -> list[SourceHit]:
+        from .source_index import search_sources
+
+        return search_sources(
+            self, principal, world_ids, query, limit, scope_id=scope_id, scopes=scopes
+        )
+
+    def get_source(self, principal: Principal, episode_id: str, scopes) -> Episode:
+        """Read one visible episode from explicitly submitted scopes only."""
+        from .source_index import read_source
+
+        return read_source(self, principal, episode_id, scopes)
 
     def snapshot(self, principal: Principal, world_id: str, scope_id=None) -> dict:
         world = self.get_world(principal, world_id, scope_id=scope_id)

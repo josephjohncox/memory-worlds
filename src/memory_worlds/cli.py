@@ -32,6 +32,7 @@ from .models import (
     ScopeFlow,
     ScopeSelection,
     SearchRequest,
+    SourceGetRequest,
     UpdateAlias,
     UpdateScopeGrant,
     WorldKind,
@@ -138,6 +139,30 @@ def resolve_local_selection(store, principal, args):
             ).id
         else:
             args.scope = UUID(str(args.scope))
+
+
+def resolve_remote_selections(client: Client, args: argparse.Namespace) -> None:
+    if args.command not in {"discover", "resolve", "route-publish"}:
+        reference = getattr(args, "world", None)
+        if isinstance(reference, list):
+            args.world = [client.resolve_world(world) for world in reference]
+        elif isinstance(reference, str):
+            args.world = client.resolve_world(reference)
+        if getattr(args, "scope", None) is not None:
+            selected_world = args.world
+            if isinstance(selected_world, list):
+                if len(selected_world) != 1:
+                    raise MemoryError("--scope requires exactly one --world")
+                selected_world = selected_world[0]
+            args.scope = client.resolve_scope(selected_world, args.scope)
+    if getattr(args, "select", None):
+        args.select = [
+            ScopeSelection(
+                world_id=(wid := client.resolve_world(world)),
+                scope_id=client.resolve_scope(wid, sid),
+            )
+            for world, sid in args.select
+        ]
 
 
 def delegate_to_file(client: Client, request: DelegateCredential, destination: Path):
@@ -312,6 +337,9 @@ def parser() -> argparse.ArgumentParser:
         "--entities", action="store_true", help="include entity summaries with graph facts"
     )
     search.add_argument("--limit", type=int, default=10)
+    get = sub.add_parser("get", help="open one local source hit in explicitly selected scopes")
+    get.add_argument("episode_id")
+    get.add_argument("--select", type=scope_selection, action="append", required=True)
     status = sub.add_parser("status")
     status.add_argument("world")
     status.add_argument("--scope", type=scope_reference, help="scope UUID or @alias")
@@ -518,7 +546,7 @@ def download_backup(client, artifact_id: str, target: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
-def run(args):
+def run(args: argparse.Namespace):
     if args.command == "clients":
         from .client_setup import run_clients_command
 
@@ -755,6 +783,7 @@ def run(args):
         with nullcontext() if store.persistence.is_postgres else DaemonLock(args.data_dir):
             emit(asyncio.run(rebuild()))
         return
+    import_plan = None
     if args.command == "import-directory":
         from .directory_import import plan_directory
 
@@ -803,28 +832,7 @@ def run(args):
         run_mcp(args.url, token)
         return
     with Client(args.url, token) as client:
-        if args.command not in {"discover", "resolve", "route-publish"}:
-            if hasattr(args, "world"):
-                args.world = (
-                    [client.resolve_world(w) for w in args.world]
-                    if isinstance(args.world, list)
-                    else client.resolve_world(args.world)
-                )
-            if getattr(args, "scope", None) is not None:
-                selected_world = args.world
-                if isinstance(selected_world, list):
-                    if len(selected_world) != 1:
-                        raise MemoryError("--scope requires exactly one --world")
-                    selected_world = selected_world[0]
-                args.scope = client.resolve_scope(selected_world, args.scope)
-        if getattr(args, "select", None):
-            args.select = [
-                ScopeSelection(
-                    world_id=(wid := client.resolve_world(world)),
-                    scope_id=client.resolve_scope(wid, sid),
-                )
-                for world, sid in args.select
-            ]
+        resolve_remote_selections(client, args)
         if args.command == "authority-backup":
             if args.path.exists() or args.path.is_symlink():
                 raise MemoryError("backup destination already exists")
@@ -849,6 +857,8 @@ def run(args):
         elif args.command == "retention-receipt":
             emit(client.retention_receipt(args.operation_id))
         elif args.command == "import-directory":
+            if import_plan is None:
+                raise MemoryError("Directory import has no validated plan")
             result = client.request(
                 "POST",
                 f"{scope_path(args.world, args.scope)}/imports",
@@ -1061,6 +1071,8 @@ def run(args):
                     )
                 )
             )
+        elif args.command == "get":
+            emit(client.get_source(SourceGetRequest(id=args.episode_id, scopes=args.select)))
         elif args.command == "status":
             emit(client.status(args.world, scope_id=args.scope))
 

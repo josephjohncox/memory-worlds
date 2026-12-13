@@ -152,6 +152,12 @@ def runtime_environment(config: SetupConfig) -> dict[str, str]:
             environment[f"MEMORY_WORLDS_{prefix}_BASE_URL"] = provider.base_url
         if provider.api_key_file is not None:
             environment[f"MEMORY_WORLDS_{prefix}_API_KEY"] = _secret(provider.api_key_file)
+    if config.curation is not None:
+        environment["MEMORY_WORLDS_CURATION_MODE"] = config.curation.mode
+        if config.curation.model:
+            environment["MEMORY_WORLDS_CURATION_MODEL"] = config.curation.model
+        if config.curation.mode == "ollama":
+            environment["MEMORY_WORLDS_CURATION_ORIGIN"] = config.curation.origin
     if config.mode == "hybrid":
         from .setup_provision import _corporate
 
@@ -350,7 +356,10 @@ def _authority(config: SetupConfig, state: dict) -> None:
 def _validate_authority_metadata(config: SetupConfig, state: dict, rows: dict) -> None:
     if rows.get("authority_id") != state["authority_id"] or rows.get("bootstrapped") != "1":
         raise ValueError
-    ownership = json.loads(rows[f"setup:{config.instance}"])
+    try:
+        ownership = json.loads(rows[f"setup:{config.instance}"])
+    except (KeyError, ValueError, TypeError):
+        raise ValueError("Invalid local setup ownership metadata") from None
     if not isinstance(ownership, dict) or any(
         state.get(key) != value for key, value in ownership.items()
     ):
@@ -511,6 +520,8 @@ def _doctor_inspect(config: SetupConfig, state: dict, token: str | None = None) 
 def _available(host: str, port: int) -> None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            # Match Uvicorn: a closed connection in TIME_WAIT must not prevent a restart.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind((host, port))
     except OSError:
         raise Conflict("A configured setup port is already occupied") from None
@@ -696,11 +707,10 @@ def doctor_setup(config: SetupConfig) -> dict:
             state="valid", credentials="valid", daemon="running" if _running(config) else "stopped"
         )
     except (InvalidRequest, OSError, KeyError, ValueError):
-        result["state"] = "invalid"
-        result["credentials"] = "invalid"
-    result.update(_doctor_inspect(config, state, credential))
-    if result["state"] != "valid":
+        result.update(state="invalid", credentials="invalid")
+        result.update(_doctor_inspect(config, state, credential))
         return result
+    result.update(_doctor_inspect(config, state, credential))
     try:
         docker = _docker(environment)
         result["graph"] = (

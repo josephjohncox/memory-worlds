@@ -387,3 +387,46 @@ test("unreadable or incomplete source input withholds the full window without or
     assert.deepEqual(f.classifications[0].map(item => item.entryId), ["clean-next-user", "clean-next-assistant"], kind);
   }
 });
+
+test("restoring a saved policy is local; verification pauses on a transient failure and stops on lost authority", async () => {
+  const f = fixture(); await f.auto();
+  const reopened = f.build(), before = f.calls.length;
+  await reopened.restore(f.ctx);
+  assert.equal(f.calls.length, before, "restore must not use the service");
+  assert.equal(reopened.summary().mode, "auto"); assert.equal(reopened.summary().status, "active"); assert.equal(reopened.active(), true);
+  f.control.before = async () => { throw new Error("connection refused"); };
+  await reopened.verify(f.ctx);
+  assert.equal(reopened.summary().mode, "auto"); assert.equal(reopened.summary().status, "paused"); assert.equal(reopened.active(), false);
+  assert(f.entries.filter(entry => entry.customType === SHARING_RULE_TYPE).at(-1).data.rule, "a transient failure keeps the saved rule");
+  f.control.before = undefined;
+  const rotated = f.build(); await rotated.restore(f.ctx); f.rotate(); await rotated.verify(f.ctx);
+  assert.equal(rotated.summary().mode, "private");
+  assert.equal(f.sent.length, 0);
+});
+
+test("abandoning a first connection cancels sharing verification without saving a pause", async () => {
+  const f = fixture(); await f.auto();
+  const reopened = f.build(); await reopened.restore(f.ctx);
+  const entered = deferred(), reply = deferred(), before = f.entries.length;
+  f.control.before = async () => { entered.resolve(); await reply.promise; };
+  const attempt = new AbortController();
+  const verifying = reopened.verify(f.ctx, attempt.signal);
+  await entered.promise;
+  attempt.abort(); await verifying;
+  assert.equal(f.entries.length, before);
+  assert.equal(reopened.summary().status, "active");
+  // The transport can finish late, but a subsequent verification is not blocked by it.
+  f.control.before = undefined;
+  await reopened.verify(f.ctx);
+  reply.resolve();
+  assert.equal(f.sent.length, 0);
+});
+
+test("discarding runtime policy does not save a private-mode decision", async () => {
+  const f = fixture(); await f.auto();
+  const saved = f.entries.length;
+  f.sharing.discard();
+  assert.equal(f.sharing.summary().mode, "private"); assert.equal(f.entries.length, saved);
+  const restored = f.build(); await restored.restore(f.ctx);
+  assert.equal(restored.summary().mode, "auto");
+});

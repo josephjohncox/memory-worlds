@@ -85,5 +85,10 @@ The HTTP contract is at `/docs` and `/openapi.json`, with an inspectable
 example](agents.md) and MCP adapter use that same service. `/healthz` checks
 the HTTP process; `/readyz` also checks that required background workers are running.
 
+Suggestion review is off unless `MEMORY_WORLDS_CURATION_MODE` is `rules` or
+`ollama`. Ollama also needs `MEMORY_WORLDS_CURATION_MODEL` and accepts an
+optional numeric loopback `MEMORY_WORLDS_CURATION_ORIGIN`. Labels do not write,
+publish, or grant access. See [suggestion review](reference/setup.md#suggestion-review).
+
 See [scoped agent clients](agents.md) for private read/write selections and
 [SSH access](remote-access.md) for agents on other machines.

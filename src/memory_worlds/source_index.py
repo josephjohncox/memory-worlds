@@ -1,0 +1,439 @@
+"""Rebuildable lexical index for explicit source recall.
+
+SQLite keeps a contentless FTS5 index inside the leaf scope journal. The index
+stores tokens, not a second copy of episode text. It is not an authoritative
+table: authority backup and restore still copy only the registered source
+tables, and the next explicit search of that scope reconstructs the index from
+visible episodes. PostgreSQL uses ``simple`` text ranking on the authorized
+rows and adds no index or other DDL.
+
+The first explicit keyword search builds a selected scope's index in bounded
+transactions. If the request budget expires first, a subsequent search resumes
+from the last committed batch. Warm searches do not scan the journal. Triggers
+keep indexed episodes and tombstones aligned within the source transaction.
+
+SQLite 3.42 or newer is required for FTS5 secure deletion. Contentless FTS
+uses its explicit delete command with the original indexed tokens, so deleting
+an episode does not leave those tokens behind as segment tombstones.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import cast, func, literal_column, select
+from sqlalchemy.dialects.postgresql import JSON
+
+from . import lifecycle
+from .errors import NotFound, SourceIndexBuilding, Unavailable
+from .models import ScopeSelection, SourceHit
+
+SNIPPET_LIMIT = 320
+_MAX_TERMS = 32
+_INDEX_BATCH = 16
+_INDEX_SECONDS = 0.5
+_MAX_BUILD_BATCHES = 128
+_TOKEN = re.compile(r"[^\W_]+")
+_STOPWORDS = frozenset(
+    """
+    a an the and or but if of to in on for with about what did i say is was were
+    be been am are it that this my me we our you your do does how when where who
+    why from by at as so not just than then them they their there here into over
+    under again also very can could would should will shall may might must have
+    has had having
+    """.split()
+)
+_CREATE_FTS = """
+CREATE VIRTUAL TABLE episode_fts USING fts5(
+    content,
+    content='',
+    tokenize='unicode61 remove_diacritics 2'
+)
+"""
+_INDEXED = "(SELECT complete OR {row}.sequence <= through FROM episode_fts_progress)"
+_VISIBLE = "NOT EXISTS (SELECT 1 FROM lifecycle_tombstones WHERE source_id = {row}.source_id)"
+_CREATE_INSERT = f"""
+CREATE TRIGGER episode_fts_insert AFTER INSERT ON episodes
+WHEN {_INDEXED.format(row="new")} AND {_VISIBLE.format(row="new")}
+BEGIN
+    INSERT INTO episode_fts(rowid, content)
+    VALUES (new.sequence, json_extract(new.payload, '$.content'));
+END
+"""
+_CREATE_DELETE = f"""
+CREATE TRIGGER episode_fts_delete AFTER DELETE ON episodes
+WHEN {_INDEXED.format(row="old")} AND {_VISIBLE.format(row="old")}
+BEGIN
+    INSERT INTO episode_fts(episode_fts, rowid, content)
+    VALUES ('delete', old.sequence, json_extract(old.payload, '$.content'));
+END
+"""
+_CREATE_TOMBSTONE_INSERT = f"""
+CREATE TRIGGER episode_fts_tombstone_insert AFTER INSERT ON lifecycle_tombstones
+BEGIN
+    INSERT INTO episode_fts(episode_fts, rowid, content)
+    SELECT 'delete', e.sequence, json_extract(e.payload, '$.content')
+    FROM episodes AS e WHERE e.source_id = new.source_id AND {_INDEXED.format(row="e")};
+END
+"""
+_SQLITE_MATCH = """
+SELECT e.id AS id, e.source_id AS source_id, e.payload AS payload,
+       bm25(episode_fts) AS rank
+FROM episode_fts
+JOIN episodes AS e ON e.sequence = episode_fts.rowid
+WHERE episode_fts MATCH :match
+  AND NOT EXISTS (
+      SELECT 1 FROM lifecycle_tombstones AS t
+      WHERE t.source_id = e.source_id
+  )
+ORDER BY rank ASC, e.received_at DESC, e.id ASC
+LIMIT :limit
+"""
+_TRIGGERS = (
+    "episode_fts_insert",
+    "episode_fts_delete",
+    "episode_fts_tombstone_insert",
+)
+
+
+@dataclass(frozen=True)
+class _Scope:
+    world_id: str
+    scope_id: str
+    world_name: str
+    scope_name: str
+
+
+@dataclass
+class _Candidate:
+    hit: SourceHit
+    occurred_at: datetime
+    reciprocal_rank: float
+
+
+def lexical_terms(query: str) -> list[str]:
+    """Bounded alphanumeric OR terms. Stopwords and duplicates are dropped."""
+    terms: list[str] = []
+    for raw in _TOKEN.findall(unicodedata.normalize("NFC", query)):
+        term = raw.lower()
+        if len(term) > 128 or term in _STOPWORDS or term in terms:
+            continue
+        terms.append(term)
+        if len(terms) == _MAX_TERMS:
+            break
+    return terms
+
+
+def snippet(content: str, terms: list[str], limit: int = SNIPPET_LIMIT) -> str:
+    """A short window around the earliest query term, counted in code points."""
+
+    # Match on original character offsets, including after text such as “Straße”.
+    def folded(value: str) -> str:
+        return "".join(
+            c for c in unicodedata.normalize("NFD", value.lower()) if not unicodedata.combining(c)
+        )
+
+    wanted = {folded(term) for term in terms}
+    at = next(
+        (word.start() for word in _TOKEN.finditer(content) if folded(word.group()) in wanted), 0
+    )
+    begin = max(0, at - 48)
+    leading = begin > 0
+    budget = limit - (1 if leading else 0)
+    trailing = begin + budget < len(content)
+    if trailing:
+        budget -= 1
+    body = content[begin : begin + max(budget, 0)]
+    if leading:
+        body = "\u2026" + body
+    if trailing and len(body) < limit:
+        body += "\u2026"
+    return body[:limit]
+
+
+def _run(connection, statement: str, parameters: dict | None = None):
+    return connection.exec_driver_sql(statement, parameters or {})
+
+
+def _require_sqlite(connection) -> None:
+    version = str(_run(connection, "SELECT sqlite_version()").scalar_one())
+    parts = tuple(int(part) for part in version.split(".")[:3])
+    if parts < (3, 42, 0):
+        message = f"Source search requires SQLite 3.42 with FTS5 secure deletion; found {version}"
+        raise Unavailable(message)
+    options = {
+        str(row[0]).split("=", 1)[0]
+        for row in _run(connection, "PRAGMA compile_options").fetchall()
+    }
+    if "ENABLE_FTS5" not in options:
+        raise Unavailable("Source search requires SQLite compiled with FTS5")
+    probe = "SELECT json_extract(:payload, '$.content')"
+    found = _run(connection, probe, {"payload": '{"content":"ok"}'}).scalar_one()
+    if found != "ok":
+        raise Unavailable("Source search requires SQLite JSON functions")
+    if int(_run(connection, "PRAGMA secure_delete").scalar_one()) != 1:
+        raise Unavailable("Source search requires SQLite secure_delete")
+
+
+def _index_progress(connection):
+    rows = _run(
+        connection,
+        "SELECT name FROM sqlite_master WHERE name = 'episode_fts' OR name LIKE 'episode_fts_%'",
+    )
+    names = {row[0] for row in rows}
+    if {"episode_fts", "episode_fts_progress", *_TRIGGERS} <= names:
+        return _run(connection, "SELECT through, complete FROM episode_fts_progress").one_or_none()
+    return None
+
+
+def _start_index(connection) -> None:
+    _require_sqlite(connection)
+    for name in _TRIGGERS:
+        _run(connection, f"DROP TRIGGER IF EXISTS {name}")
+    for statement in (
+        "DROP TABLE IF EXISTS episode_fts",
+        "DROP TABLE IF EXISTS episode_fts_progress",
+        _CREATE_FTS,
+        "INSERT INTO episode_fts(episode_fts, rank) VALUES('secure-delete', 1)",
+        "CREATE TABLE episode_fts_progress (through INTEGER NOT NULL, complete INTEGER NOT NULL)",
+        "INSERT INTO episode_fts_progress VALUES (0, 0)",
+        _CREATE_INSERT,
+        _CREATE_DELETE,
+        _CREATE_TOMBSTONE_INSERT,
+    ):
+        _run(connection, statement)
+
+
+def _index_batch(connection, through: int) -> bool:
+    rows = _run(
+        connection,
+        "SELECT sequence FROM episodes WHERE sequence > :after ORDER BY sequence LIMIT :batch",
+        {"after": through, "batch": _INDEX_BATCH},
+    ).fetchall()
+    end = rows[-1][0] if rows else through
+    _run(
+        connection,
+        f"""
+        INSERT INTO episode_fts(rowid, content)
+        SELECT e.sequence, json_extract(e.payload, '$.content') FROM episodes AS e
+        WHERE e.sequence > :after AND e.sequence <= :end AND {_VISIBLE.format(row="e")}
+        ORDER BY e.sequence
+        """,
+        {"after": through, "end": end},
+    )
+    complete = len(rows) < _INDEX_BATCH
+    _run(
+        connection,
+        "UPDATE episode_fts_progress SET through = :end, complete = :complete",
+        {"end": end, "complete": int(complete)},
+    )
+    return complete
+
+
+@dataclass
+class _BuildBudget:
+    deadline: float
+    remaining: int = _MAX_BUILD_BATCHES
+
+    def consume(self) -> None:
+        if self.remaining == 0 or time.monotonic() >= self.deadline:
+            raise SourceIndexBuilding("Source index is still building; repeat the search")
+        self.remaining -= 1
+
+
+def _ensure_sqlite_index(store, scope: _Scope, budget: _BuildBudget) -> None:
+    # Release the journal write lock after each small batch. Large existing journals
+    # resume after the next explicit search instead of monopolizing a writer.
+    while True:
+        with store._world_db(scope.world_id, scope.scope_id) as connection:
+            progress = _index_progress(connection)
+            if progress is not None and progress[1]:
+                return
+            budget.consume()
+            if progress is None:
+                _start_index(connection)
+            if _index_batch(connection, progress[0] if progress else 0):
+                return
+
+
+def _match_query(terms: list[str]) -> str:
+    return " OR ".join(f'"{term}"' for term in terms)
+
+
+def _rows_sqlite(connection, terms: list[str], limit: int):
+    return _run(
+        connection,
+        _SQLITE_MATCH,
+        {"match": _match_query(terms), "limit": limit},
+    ).mappings()
+
+
+def _rows_postgres(store, connection, terms: list[str], limit: int):
+    episodes = store._table(connection, "episodes")
+    # PostgreSQL text cannot contain NUL. Substitute actual JSON NUL escapes only
+    # in the rank input; leave escaped literal backslashes and the original payload intact.
+    payload = func.regexp_replace(episodes.c.payload, r"(?<!\\)((?:\\\\)*)\\u0000", r"\1 ", "g")
+    content = func.json_extract_path_text(cast(payload, JSON), "content")
+    simple = literal_column("'simple'")
+    document = func.to_tsvector(simple, content)
+    query = func.to_tsquery(simple, " | ".join(terms))
+    rank = func.ts_rank(document, query).label("rank")
+    return connection.execute(
+        select(episodes.c.id, episodes.c.source_id, episodes.c.payload, rank)
+        .where(lifecycle.visible_clause(store, connection, episodes), document.bool_op("@@")(query))
+        .order_by(rank.desc(), episodes.c.received_at.desc(), episodes.c.id)
+        .limit(limit)
+        .execution_options(yield_per=1)
+    ).mappings()
+
+
+def _candidates(store, scope: _Scope, terms: list[str], limit: int) -> list[_Candidate]:
+    with store._world_db(scope.world_id, scope.scope_id) as db:
+        rows = (
+            _rows_postgres(store, db, terms, limit)
+            if store.persistence.is_postgres
+            else _rows_sqlite(db, terms, limit)
+        )
+        found = []
+        for rank, row in enumerate(rows, start=1):
+            try:
+                payload = json.loads(row["payload"])
+                occurred_at = datetime.fromisoformat(payload["occurred_at"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                raise Unavailable("A matched source record is unreadable") from None
+            found.append(
+                _Candidate(
+                    hit=SourceHit(
+                        id=row["id"],
+                        source_id=row["source_id"],
+                        world_id=scope.world_id,
+                        authority_id=store.authority_id,
+                        scope_id=UUID(scope.scope_id),
+                        occurred_at=occurred_at,
+                        world_name=scope.world_name,
+                        scope_name=scope.scope_name,
+                        snippet=snippet(payload["content"], terms),
+                    ),
+                    occurred_at=occurred_at,
+                    reciprocal_rank=1.0 / (60 + rank),
+                )
+            )
+        return found
+
+
+def _authorize(store, principal, world_ids, scope_id, scopes) -> list[_Scope]:
+    pairs = [(world_id, scope_id) for world_id in world_ids]
+    pairs.extend((item.world_id, item.scope_id) for item in scopes or [])
+    chosen: list[_Scope] = []
+    seen: set[tuple[str, str]] = set()
+    with store._control() as db:
+        store._principal(db, principal)
+        for world_id, sid in pairs:
+            scope = store._scope_authorized(db, principal, world_id, sid)
+            world = store._authorized(db, principal, world_id)
+            key = (world_id, scope["id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            chosen.append(
+                _Scope(
+                    world_id=world_id,
+                    scope_id=scope["id"],
+                    world_name=world["name"],
+                    scope_name=scope["name"],
+                )
+            )
+    return chosen
+
+
+def _recheck(store, principal, scopes: list[_Scope]) -> None:
+    with store._control() as db:
+        store._principal(db, principal)
+        for scope in scopes:
+            store._scope_authorized(db, principal, scope.world_id, scope.scope_id)
+
+
+def search_sources(
+    store, principal, world_ids, query: str, limit: int, scope_id, scopes
+) -> list[SourceHit]:
+    """Authorize every selection, then rank only those scopes."""
+    if not 1 <= limit <= 100:
+        raise ValueError("Search limit must be between 1 and 100")
+    selected = _authorize(store, principal, world_ids, scope_id, scopes)
+    terms = lexical_terms(query)
+    if not terms:
+        return []
+    budget = _BuildBudget(time.monotonic() + _INDEX_SECONDS, _MAX_BUILD_BATCHES)
+    if not store.persistence.is_postgres:
+        for scope in selected:
+            _ensure_sqlite_index(store, scope, budget)
+    # Do not hold the maintenance guard over each first-use build. Once the indexes
+    # are ready, fence lifecycle operations across the final multi-scope read.
+    if store.persistence.is_postgres:
+        with store.persistence.control():
+            fused = _collect(store, principal, selected, terms, limit)
+    else:
+        with store.persistence.operation_guard():
+            fused = _collect(store, principal, selected, terms, limit)
+    # Rank comes from each journal alone. Raw BM25 and ts_rank are not merged.
+    fused.sort(
+        key=lambda item: (
+            -item.reciprocal_rank,
+            -item.occurred_at.timestamp(),
+            item.hit.id,
+        )
+    )
+    return [item.hit for item in fused[:limit]]
+
+
+def _collect(store, principal, selected: list[_Scope], terms: list[str], limit: int):
+    found = [
+        candidate for scope in selected for candidate in _candidates(store, scope, terms, limit)
+    ]
+    _recheck(store, principal, selected)
+    return found
+
+
+def read_source(store, principal, episode_id: str, scopes: list[ScopeSelection]):
+    """Open one episode in the explicitly submitted scopes, or fail generically."""
+    guard = (
+        store.persistence.control
+        if store.persistence.is_postgres
+        else store.persistence.operation_guard
+    )
+    with guard():
+        return _read_source(store, principal, episode_id, scopes)
+
+
+def _read_source(store, principal, episode_id: str, scopes: list[ScopeSelection]):
+    try:
+        selected = _authorize(store, principal, [], None, scopes)
+    except NotFound:
+        raise NotFound("Source not found") from None
+    found = []
+    for scope in selected:
+        with store._world_db(scope.world_id, scope.scope_id) as db:
+            table = store._table(db, "episodes")
+            row = (
+                db.execute(
+                    select(table).where(
+                        table.c.id == episode_id,
+                        lifecycle.visible_clause(store, db, table),
+                    )
+                )
+                .mappings()
+                .fetchone()
+            )
+        if row is not None:
+            found.append((scope.world_id, row))
+    _recheck(store, principal, selected)
+    if len(found) != 1:
+        raise NotFound("Source not found")
+    world_id, row = found[0]
+    return store._episode(row, world_id)

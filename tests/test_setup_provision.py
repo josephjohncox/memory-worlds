@@ -4,18 +4,34 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 from sqlalchemy import select
 
 import memory_worlds.setup_provision as provisioning
+from memory_worlds.curation import CurationSettings
 from memory_worlds.errors import Conflict, Forbidden, MemoryError, Unauthorized
 from memory_worlds.locking import DaemonLock
-from memory_worlds.models import CreateScope, CreateToken, EpisodeInput, Role, UpdateScopeGrant
+from memory_worlds.models import (
+    CreateScope,
+    CreateToken,
+    EpisodeInput,
+    Role,
+    ScopeKind,
+    ScopeOperation,
+    UpdateScopeGrant,
+)
 from memory_worlds.mounts import MountConfig
-from memory_worlds.setup_config import CorporateSettings, ProviderSettings, SetupConfig
+from memory_worlds.setup_config import (
+    CorporateSettings,
+    EmbeddingSettings,
+    ProviderSettings,
+    SetupConfig,
+)
 from memory_worlds.setup_files import private_read, read_json, setup_lock, write_private
 from memory_worlds.setup_provision import apply_setup
+from memory_worlds.setup_runtime import runtime_environment
 from memory_worlds.store import MemoryStore
 
 
@@ -29,7 +45,7 @@ def config_for(tmp_path, *, hybrid=False):
         data_dir=tmp_path / "data",
         state_dir=tmp_path / "state",
         extraction=provider,
-        embedding=provider.model_dump(),
+        embedding=EmbeddingSettings.model_validate(provider.model_dump()),
         mcp_profiles=True,
         mode="hybrid" if hybrid else "local",
         corporate=CorporateSettings(
@@ -81,9 +97,8 @@ def test_local_setup_has_durable_canonical_ids_and_nonadministrative_profiles(tm
     assert receipt["authority_id"] == state["authority_id"] == store.authority_id
     assert agent.credential_id == personal["credential_id"]
     assert not agent.admin and agent.user_id == "alice" and not agent.restricted
-    assert store.get_scope(
-        agent, personal["world_id"], personal["scope_id"]
-    ).agent_id.hex == personal["agent_id"].replace("-", "")
+    scope = store.get_scope(agent, personal["world_id"], personal["scope_id"])
+    assert scope.agent_id == UUID(personal["agent_id"])
     with store._control() as db:
         metadata = store._table(db, "metadata")
         bound = json.loads(
@@ -175,6 +190,7 @@ def test_hybrid_credential_only_reader_mount_and_private_world_isolation(tmp_pat
     work_profile = read_json(config.path("pi-work.json"))
     assert work_profile["readMountIds"] == ["corporate"] and "writeScope" not in work_profile
     corporate_profile = read_json(config.path("pi-corporate.json"))
+    assert config.corporate is not None
     assert corporate_profile["url"] == config.corporate.url
     assert corporate_profile["readScopes"] == corporate_profile["readMountIds"] == []
     assert "writeScope" not in corporate_profile
@@ -182,6 +198,7 @@ def test_hybrid_credential_only_reader_mount_and_private_world_isolation(tmp_pat
 
 def test_hybrid_can_select_no_shared_worlds(tmp_path):
     config = config_for(tmp_path, hybrid=True)
+    assert config.corporate is not None
     config.corporate.world_ids = []
     bind_corporate(config)
     apply_setup(config)
@@ -326,7 +343,8 @@ def test_durable_secrets_precede_bootstrap_commit_and_retry_after_rollback(tmp_p
         name: config.path(name).read_bytes()
         for name in ("operator.token", "personal.token", "graph.token")
     }
-    assert provisioning._control_metadata(config.data_dir).get("bootstrapped") is None
+    metadata = provisioning._control_metadata(config.data_dir)
+    assert metadata is not None and metadata.get("bootstrapped") is None
     monkeypatch.setattr(MemoryStore, "_bootstrap", original)
     receipt = apply_setup(config)
     assert receipt["resources"]["personal"] == {
@@ -408,7 +426,7 @@ def test_repeat_refuses_added_private_scope_readers(tmp_path):
         resource["world_id"],
         resource["scope_id"],
         UpdateScopeGrant(
-            credential_id=store.authenticate(other).credential_id, operations=["read"]
+            credential_id=store.authenticate(other).credential_id, operations=[ScopeOperation.READ]
         ),
     )
     with pytest.raises(Conflict, match="audience changed"):
@@ -493,6 +511,40 @@ def test_reviewed_configuration_apply_preserves_authority_secrets_and_grants(tmp
     assert apply_setup(changed)["replayed"] is True
 
 
+def test_enabling_curation_reuses_authority_credentials_and_source(tmp_path):
+    config = config_for(tmp_path)
+    apply_setup(config)
+    state = read_json(config.path("state.json"))
+    world_id = state["resources"]["personal"]["world_id"]
+    scope_id = UUID(state["resources"]["personal"]["scope_id"])
+    credential = token(config, "personal")
+    store = MemoryStore(config.data_dir)
+    principal = store.authenticate(credential)
+    episode = store.capture(
+        principal,
+        world_id,
+        EpisodeInput(
+            scope_id=scope_id,
+            source_id="curation-reconfigure-fixture",
+            content="Synthetic memory that pre-dates suggestion review.",
+            occurred_at=datetime(2026, 10, 20, tzinfo=UTC),
+            project=False,
+        ),
+    ).episode
+    assert "MEMORY_WORLDS_CURATION_MODE" not in runtime_environment(config)
+    profile = config.path("pi-personal.json").read_bytes()
+
+    configured = config.model_copy(update={"curation": CurationSettings(mode="rules")})
+    assert apply_setup(configured)["replayed"] is True
+    after = read_json(config.path("state.json"))
+    assert after["authority_id"] == state["authority_id"]
+    assert after["resources"] == state["resources"]
+    assert token(configured, "personal") == credential
+    assert config.path("pi-personal.json").read_bytes() == profile
+    assert runtime_environment(configured)["MEMORY_WORLDS_CURATION_MODE"] == "rules"
+    assert store.get_episode(principal, world_id, episode.id, scope_id=scope_id) == episode
+
+
 def test_interrupted_configuration_cas_recovers_existing_resources(tmp_path, monkeypatch):
     config = config_for(tmp_path)
     apply_setup(config)
@@ -531,6 +583,7 @@ def test_hybrid_allowlist_change_requires_new_validated_connection(tmp_path):
     bind_corporate(config)
     apply_setup(config)
     original_resources = read_json(config.path("state.json"))["resources"]
+    assert config.corporate is not None
     changed = config.model_copy(
         update={"corporate": config.corporate.model_copy(update={"world_ids": ["team"]})}
     )
@@ -657,7 +710,7 @@ def test_normal_agent_owned_scope_creation_does_not_block_repeat_apply(tmp_path)
     store = MemoryStore(config.data_dir)
     agent = store.authenticate(token(config, "personal"))
     world_id = first["resources"]["personal"]["world_id"]
-    for kind in ("agent-persistent", "invocation-private", "run-shared"):
+    for kind in (ScopeKind.AGENT_PERSISTENT, ScopeKind.INVOCATION_PRIVATE, ScopeKind.RUN_SHARED):
         store.create_scope(
             agent, world_id, CreateScope(kind=kind, name="Ordinary agent working scope")
         )
@@ -682,13 +735,13 @@ def test_extra_scope_grant_from_another_credential_remains_detected(tmp_path):
         )
     )
     private = store.create_scope(
-        other, world_id, CreateScope(kind="invocation-private", name="Other agent scratch")
+        other, world_id, CreateScope(kind=ScopeKind.INVOCATION_PRIVATE, name="Other agent scratch")
     )
     store.set_scope_grant(
         other,
         world_id,
         private.id,
-        UpdateScopeGrant(credential_id=agent.credential_id, operations=["read"]),
+        UpdateScopeGrant(credential_id=agent.credential_id, operations=[ScopeOperation.READ]),
     )
     with pytest.raises(Conflict, match="external private scope"):
         apply_setup(config)

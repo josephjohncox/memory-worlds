@@ -31,6 +31,20 @@ function scope(value: unknown, expected: ScopeSelection): Record<string, unknown
   return pick(item, ["id", "world_id", "kind", "name", "alias", "agent_id", "run_id", "invocation_id", "projection_state"]);
 }
 
+const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "world_id", "world_name"].join();
+function bounded(value: unknown, max: number): string {
+  const result = text(value), length = [...result].length;
+  if (!length || length > max) throw new Error();
+  return result;
+}
+/** The one current SourceHit: bounded snippet and provenance only. Full episodes, content and metadata are refused. */
+function sourceHit(item: Record<string, unknown>, authority: unknown): Record<string, unknown> {
+  if (item.record_type !== "source" || Object.keys(item).sort().join() !== SOURCE_HIT_KEYS) throw new Error();
+  bounded(item.snippet, 320); bounded(item.source_id, 500); bounded(item.world_name, 200); bounded(item.scope_name, 200);
+  if (!/^[0-9a-f]{32}$/.test(text(item.id)) || item.authority_id !== authority || !/(?:Z|[+-]\d\d:\d\d)$/.test(text(item.occurred_at)) || !Number.isFinite(Date.parse(text(item.occurred_at)))) throw new Error();
+  return pick(item, ["id", "source_id", "occurred_at", "world_name", "scope_name", "snippet"]);
+}
+
 export class ServiceSession {
   constructor(
     private readonly config: MemoryWorldsConfig,
@@ -107,8 +121,9 @@ export class ServiceSession {
       if (!allowed.has(scopeKey(selected))) throw new MemoryWorldsError("Memory Worlds returned an unselected scope");
       const authority = worlds.find(item => item.id === selected.world_id)?.authority_id;
       if (!authority) throw new Error();
-      text(mode === "source" ? item.content : item.fact);
-      return { ...pick(item, ["id", "source_id", "content", "fact", "fact_id", "occurred_at", "source_ref", "role", "claim_status", "graph_episode_ids", "projection_state"]), ...selected, authority_id: authority, record_type: mode === "source" ? "source" : "fact" };
+      if (mode === "source") return { ...sourceHit(item, authority), ...selected, authority_id: authority, record_type: "source" };
+      text(item.fact);
+      return { ...pick(item, ["id", "source_id", "fact", "fact_id", "occurred_at", "source_ref", "role", "claim_status", "graph_episode_ids", "projection_state"]), ...selected, authority_id: authority, record_type: "fact" };
     });
     return { results: results.slice(0, limit), complete: true };
   }

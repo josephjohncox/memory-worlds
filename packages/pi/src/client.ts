@@ -22,8 +22,8 @@ export interface Mount { id: string; name: string; url: string; world_ids: strin
 export interface Identity { credential_id: string; user_id: string; agent_id: string; admin: boolean; restricted?: boolean; agent_uuid?: string; invocation_id?: string; parent_invocation_id?: string; authority_id: string; worlds: World[] }
 export interface SearchHit {
   mount_id?: string; authority_id: string; world_id: string; record_type: "source" | "fact" | "entity"; scope_id: string; generation?: string; entity_id?: string; name?: string; summary?: string;
-  id?: string; source_id?: string; content?: string; fact?: string; fact_id?: string;
-  occurred_at?: string; role?: string | null; projection_state?: string;
+  id?: string; source_id?: string; content?: string; snippet?: string; fact?: string; fact_id?: string;
+  occurred_at?: string; world_name?: string; scope_name?: string; role?: string | null; projection_state?: string;
   claim_status?: string; graph_episode_ids?: string[];
 }
 export interface SearchResult {
@@ -69,6 +69,11 @@ export interface DelegationInput {
 }
 /** Sensitive. Pass straight to a closure; never serialize to tool results or session entries. */
 export interface DelegationReceipt { token: string; credential_id: string; context: AgentContext; private_scope: Scope | null }
+export type CurationLabel = "personal-global" | "project" | "agent" | "review";
+export interface CurationRequest { exposed_scopes: ScopeSelection[]; candidates: { entry_id: string; text: string }[]; project_scope?: ScopeSelection }
+export interface CurationProposal { entry_id: string; label: CurationLabel; excerpt: string }
+export interface CurationResult { authority_id: string; proposals: CurationProposal[] }
+const CURATION_LABELS: readonly string[] = ["personal-global", "project", "agent", "review"];
 export interface ScopedPublication extends Omit<EpisodeInput, "source_type" | "session_id" | "source_entry_id" | "parent_entry_id" | "role" | "metadata" | "scope_id"> {
   source_scope?: ScopeSelection; source_episode_id?: string;
 }
@@ -131,7 +136,7 @@ function context(value: unknown): AgentContext {
 export class MemoryWorldsError extends Error {
   constructor(readonly status: number, readonly code: string) {
     // Do not return upstream bodies, URLs or headers: they may contain private input.
-    super(`Memory Worlds request failed (${status}, ${code})`);
+    super(code === "source_index_building" ? "Source index is still building. Repeat the search to continue." : `Memory Worlds request failed (${status}, ${code})`);
     this.name = "MemoryWorldsError";
   }
 }
@@ -166,6 +171,23 @@ function array(value: unknown): unknown[] {
 function string(value: unknown): string {
   if (typeof value !== "string") throw new Error("Invalid Memory Worlds response");
   return value;
+}
+const SOURCE_HIT_KEYS = ["authority_id", "id", "occurred_at", "record_type", "scope_id", "scope_name", "snippet", "source_id", "world_id", "world_name"];
+function bounded(value: unknown, max: number): string {
+  const text = string(value), length = [...text].length;
+  if (!length || length > max) throw new Error("Invalid source hit");
+  return text;
+}
+/** The one current SourceHit: a bounded snippet and provenance. Full episodes, content and metadata are refused. */
+function sourceHit(hit: Record<string, unknown>, mounted = false): void {
+  if (hit.record_type !== "source") throw new Error("Source search response mode mismatch");
+  const expected = (mounted ? [...SOURCE_HIT_KEYS, "mount_id"] : SOURCE_HIT_KEYS).sort().join();
+  if (Object.keys(hit).sort().join() !== expected) throw new Error("Source hit must contain only the bounded snippet fields");
+  bounded(hit.snippet, 320); bounded(hit.source_id, 500); bounded(hit.world_name, 200); bounded(hit.scope_name, 200);
+  if (!/^[0-9a-f]{32}$/.test(string(hit.id))) throw new Error("Source hit requires a 32-character episode ID");
+  if (!/^[0-9a-f]{32}$/.test(string(hit.authority_id))) throw new Error("Source hit requires a 32-character authority ID");
+  if (!/(?:Z|[+-]\d\d:\d\d)$/.test(string(hit.occurred_at)) || !Number.isFinite(Date.parse(string(hit.occurred_at)))) throw new Error("Source hit requires an aware timestamp");
+  scopeSelection(hit);
 }
 function world(value: unknown): World {
   const item = object(value);
@@ -202,7 +224,8 @@ export class MemoryWorldsClient {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new MemoryWorldsError(response.status, `http_${response.status}`);
+      const building = path === "/v1/search" && response.status === 503 && response.headers.get("Retry-After") === "0";
+      throw new MemoryWorldsError(response.status, building ? "source_index_building" : `http_${response.status}`);
     }
     if (response.status === 204) return undefined;
     const reader = response.body?.getReader();
@@ -343,7 +366,8 @@ export class MemoryWorldsClient {
         string(hit.authority_id);
         if (!mountIds.includes(string(hit.mount_id))) throw new Error("Unexpected remote mount in search response");
         if (hit.record_type !== (mode === "source" ? "source" : "fact")) throw new Error("Remote search response mode mismatch");
-        string(mode === "source" ? hit.content : hit.fact);
+        if (mode === "source") sourceHit(hit, true);
+        else string(hit.fact);
         return hit as unknown as SearchHit;
       });
       const failures = array(response.failures).map(value => {
@@ -384,6 +408,19 @@ export class MemoryWorldsClient {
   }
   async bindContext(input: ContextInput, signal?: AbortSignal): Promise<AgentContext> {
     return context(await this.request("/v1/contexts", input, signal));
+  }
+  /** Review-only suggestions. The service writes nothing; labels and excerpts never select a destination. */
+  async curate(contextId: string, input: CurationRequest, signal?: AbortSignal): Promise<CurationResult> {
+    if (!UUID.test(contextId)) throw new Error("Curation requires a context UUID");
+    const response = object(await this.request(`/v1/contexts/${contextId.toLowerCase()}/curation`, structuredClone(input), signal, undefined, Math.max(this.timeoutMs, 50_000)));
+    if (Object.keys(response).sort().join() !== "authority_id,proposals") throw new Error("Invalid curation response");
+    const proposals = array(response.proposals);
+    if (proposals.length > 3) throw new Error("Invalid curation response");
+    return { authority_id: string(response.authority_id), proposals: proposals.map(value => {
+      const item = object(value);
+      if (Object.keys(item).sort().join() !== "entry_id,excerpt,label" || !CURATION_LABELS.includes(string(item.label))) throw new Error("Invalid curation response");
+      return { entry_id: string(item.entry_id), label: item.label as CurationLabel, excerpt: string(item.excerpt) };
+    }) };
   }
   async delegate(input: DelegationInput, signal?: AbortSignal): Promise<DelegationReceipt> {
     const response = object(await this.request("/v1/credentials/delegate", input, signal));
@@ -443,7 +480,8 @@ export class MemoryWorldsClient {
       const authority = worlds.find(world => world.id === selected.world_id)?.authority_id;
       if (!authority) throw new Error("Missing world authority");
       const recordType = mode === "source" ? "source" : hit.record_type === "entity" ? "entity" : "fact";
-      string(recordType === "source" ? hit.content : recordType === "entity" ? hit.name : hit.fact);
+      if (recordType === "source") { sourceHit(hit); if (hit.authority_id !== authority) throw new Error("Source hit authority does not match its world"); }
+      else string(recordType === "entity" ? hit.name : hit.fact);
       return { ...hit, ...selected, authority_id: authority, record_type: recordType } as SearchHit;
     });
     return { results, failures: [], complete: true };
@@ -459,6 +497,17 @@ export class MemoryWorldsClient {
     const value = object(await this.request("/v1/router/publications", publication, signal));
     string(value.id);
     return value as unknown as Delivery;
+  }
+  async getSource(id: string, scopes: ScopeSelection[], signal?: AbortSignal): Promise<Episode> {
+    if (!/^[0-9a-f]{32}$/.test(id) || !scopes.length || scopes.length > 50) throw new Error("Source open requires a 32-character episode ID and 1..50 explicit scopes");
+    const selected = scopes.map(scopeSelection);
+    const episode = object(await this.request("/v1/sources/get", { id, scopes: selected }, signal));
+    if (episode.id !== id) throw new Error("Source response does not match the requested episode");
+    const key = scopeKey(scopeSelection(episode));
+    if (!selected.some(item => scopeKey(item) === key)) throw new Error("Source response is outside the submitted scopes");
+    string(episode.content);
+    // SAFETY: id, scope membership, and content were checked against the submitted request.
+    return episode as unknown as Episode;
   }
   async deliveries(signal?: AbortSignal): Promise<Delivery[]> {
     return array(await this.request("/v1/router/deliveries", undefined, signal)) as Delivery[];

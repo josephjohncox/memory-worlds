@@ -45,6 +45,22 @@ scripted decisions; the second fabricates excerpts that are absent from the
 source. This demonstrates that the evaluator detects failures rather than merely
 repeating a successful fixture. Review corpus changes with their labels.
 
+## Suggestion review
+
+```sh
+mise run qualify:curation -- --output /tmp/curation-rules.json
+mise run qualify:curation -- --ollama-model YOUR_LOCAL_MODEL --output /tmp/curation-shadow.json
+```
+
+The default run checks marker-only rules against 15 synthetic cases. It does not
+call a model. Both runs use a hand-labeled fixture and never read private memory.
+
+With `--ollama-model`, the runner also compares rules and an explicitly selected
+local model on a separate nine-case fixture without markers. The shadow report
+counts missed suggestions, false suggestions, wrong labels, and failed requests.
+The small fixture is for comparison, not a threshold for deployment or automatic
+saving.
+
 ## Isolated kind cluster and OIDC
 
 ```sh

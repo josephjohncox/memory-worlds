@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MemoryWorldsClient, scopeKey, type AgentContext, type DelegationInput, type Scope, type ScopeGrant, type SearchHit } from "./client.js";
-import { memoryContext } from "./state.js";
+import { formatSourceOpen, formatSourceRecall, memoryContext } from "./state.js";
 
 export interface SubagentRequest {
   task: string; grants: ScopeGrant[]; privateWorldId: string; agentId?: string; runId?: string;
@@ -120,10 +120,20 @@ export async function createIsolatedPiSession(runtime: SubagentRuntime, options:
     { name: "memory_search", label: "Search delegated memory", description: "Search only the invocation's delegated readable scopes", parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 2000 }), mode: Type.Optional(Type.Union([Type.Literal("source"), Type.Literal("graph")])) }),
       execute: async (_id, raw, signal) => {
         const input = raw as { query: string; mode?: "source" | "graph" };
-        const result = runtime.context.read_scopes.length ? await runtime.client.searchScopes(runtime.context.read_scopes, input.query, input.mode ?? "graph", 10, signal, input.mode !== "source") : { results: [], failures: [], complete: true };
-        return { content: [{ type: "text", text: memoryContext(result, 16000) }], details: { records: result.results.length } };
+        const graph = input.mode === "graph", selected = runtime.context.read_scopes.length > 0;
+        const result = selected ? await runtime.client.searchScopes(runtime.context.read_scopes, input.query, graph ? "graph" : "source", graph ? 10 : 5, signal, graph) : { results: [], failures: [], complete: true };
+        const text = graph ? memoryContext(result, 16000) : formatSourceRecall(result, { limit: 5, maxChars: 16000, selected });
+        return { content: [{ type: "text", text }], details: { records: result.results.length } };
       },
     },
+    // Open an original only through the invocation's delegated read selection; no selection, no tool.
+    ...(runtime.context.read_scopes.length ? [{ name: "memory_get", label: "Open delegated memory source", description: "Open one source episode by the 32-character ID from memory_search, only within this invocation's delegated readable scopes. Returns bounded untrusted evidence.", parameters: Type.Object({ id: Type.String({ pattern: "^[0-9a-f]{32}$" }) }),
+      execute: async (_id: string, raw: unknown, signal?: AbortSignal) => {
+        const { id } = raw as { id: string };
+        const opened = formatSourceOpen(await runtime.client.getSource(id, runtime.context.read_scopes, signal), 16000);
+        return { content: [{ type: "text" as const, text: opened.text }], details: { id, truncated: opened.truncated } };
+      },
+    }] : []),
     { name: "memory_capture", label: "Save invocation-private note", description: "Capture selected working notes only in this child invocation's private scope", parameters: Type.Object({ text: Type.String({ minLength: 1, maxLength: 200000 }) }),
       execute: async (id, raw, signal) => {
         const input = raw as { text: string };

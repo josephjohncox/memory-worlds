@@ -14,8 +14,10 @@ import { boundedRead, parseConfig } from "../dist/config.js";
 const scopeId = "dd820226-39e7-47cd-afbc-565c4109dfc0";
 const otherId = "78183979-947a-42a3-8d4d-07eaf7935810";
 const selected = { world_id: "world-private", scope_id: scopeId };
-const identity = { admin: false, credential_id: "agent-token", user_id: "owner", agent_id: "opencode", authority_id: "local-authority" };
-const world = { id: selected.world_id, scope_id: scopeId, authority_id: "local-authority", name: "Private", kind: "personal" };
+const authority = "a1".repeat(16), episodeId = "0123456789abcdef0123456789abcdef";
+const identity = { admin: false, credential_id: "agent-token", user_id: "owner", agent_id: "opencode", authority_id: authority };
+const world = { id: selected.world_id, scope_id: scopeId, authority_id: authority, name: "Private", kind: "personal" };
+const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: selected.world_id, authority_id: authority, scope_id: scopeId, occurred_at: "2026-10-21T12:00:00Z", world_name: "Private", scope_name: "OpenCode", snippet: "\u2026Evidence snippet" };
 const worldScope = { id: scopeId, world_id: selected.world_id, name: "OpenCode", kind: "agent-persistent" };
 const token = "synthetic-test-token";
 const args = { text: "A selected technical finding.", sourceId: "finding-42", occurredAt: "2026-10-21T12:00:00Z" };
@@ -61,7 +63,7 @@ test("discovery selects visible metadata without changing configured search scop
     if (path.endsWith("/scopes")) return json([{ ...worldScope, content: "not-metadata" }]);
     if (path === "/v1/search") {
       assert.deepEqual(body.scopes, [selected]);
-      return json({ mode: body.mode, worlds: [world], results: [{ ...selected, id: "episode", content: "Evidence." }] });
+      return json({ mode: body.mode, worlds: [world], results: [sourceRow] });
     }
     assert.fail(path);
   });
@@ -71,8 +73,23 @@ test("discovery selects visible metadata without changing configured search scop
   assert.equal(found.mounts[0].can_publish, false);
   assert.ok(!JSON.stringify(found).includes("not-metadata"));
   const result = JSON.parse(await f.tools.memory_search.execute({ query: "Evidence", mode: "source" }, context()));
-  assert.equal(result.results[0].authority_id, "local-authority");
-  assert.equal(result.results[0].content, "Evidence.");
+  assert.equal(result.results[0].authority_id, authority);
+  assert.equal(result.results[0].id, episodeId);
+  assert.equal(result.results[0].snippet, sourceRow.snippet);
+  assert.equal(result.results[0].record_type, "source");
+  assert.ok(!("content" in result.results[0]));
+});
+
+test("source search accepts only the bounded current SourceHit", async t => {
+  for (const row of [
+    { ...sourceRow, content: "Full original episode text" }, { ...sourceRow, metadata: {} }, { ...sourceRow, snippet: "x".repeat(321) },
+    { ...sourceRow, snippet: "" }, { ...sourceRow, id: "episode" }, { ...sourceRow, authority_id: "b2".repeat(16) },
+    { ...sourceRow, occurred_at: "2026-10-21T12:00:00" }, { ...sourceRow, scope_name: undefined },
+    { ...selected, id: "episode", content: "Evidence." },
+  ]) {
+    const f = await fixture(t, () => json({ mode: "source", worlds: [world], results: [row] }));
+    await assert.rejects(f.tools.memory_search.execute({ query: "Evidence", mode: "source" }, context()), /operation failed/);
+  }
 });
 
 test("graph recall uses the fixed selection and default retrieval settings", async t => {
@@ -85,7 +102,7 @@ test("graph recall uses the fixed selection and default retrieval settings", asy
 });
 
 test("a search result from an unselected scope fails closed", async t => {
-  const f = await fixture(t, () => json({ mode: "source", worlds: [world], results: [{ world_id: selected.world_id, scope_id: otherId, content: "Unexpected private evidence" }] }));
+  const f = await fixture(t, () => json({ mode: "source", worlds: [world], results: [{ ...sourceRow, scope_id: otherId }] }));
   await assert.rejects(f.tools.memory_search.execute({ query: "Evidence", mode: "source" }, context()), /unselected scope/);
 });
 

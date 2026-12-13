@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from uuid import UUID
 
 import httpx
 import pytest
@@ -40,7 +41,7 @@ def backend(monkeypatch):
         kind=WorldKind.PERSONAL,
         owner_id="alice",
         created_at=datetime(2026, 10, 20, tzinfo=UTC),
-        scope_id=world_shared_scope_id("fixture-authority", "private"),
+        scope_id=UUID(world_shared_scope_id("fixture-authority", "private")),
     )
     scope = Scope(
         id=world.scope_id,
@@ -111,6 +112,7 @@ async def test_sdk2_discovers_only_scoped_memory_tools(backend):
             "memory_discover",
             "memory_worlds",
             "memory_search",
+            "memory_get",
             "memory_capture",
             "memory_publish",
             "memory_mounts",

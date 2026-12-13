@@ -50,7 +50,9 @@ def test_agents_share_durable_records_with_attribution_and_live_revocation(setup
     assert receipt.episode.actor_id == "alice"
     assert receipt.episode.agent_id == "writer"
     assert store.get_episode(reader, world.id, receipt.episode.id) == receipt.episode
-    assert store.search(reader, [world.id], "capacity scheduling") == [receipt.episode]
+    found = store.search(reader, [world.id], "capacity scheduling")
+    assert [hit.id for hit in found] == [receipt.episode.id]
+    assert "capacity" in found[0].snippet.casefold()
     with pytest.raises(Forbidden):
         store.capture(reader, world.id, episode("denied"))
     store.revoke_token(admin, reader.credential_id)
@@ -160,7 +162,8 @@ def test_shared_publication_is_explicit_and_read_only_members_cannot_publish(set
     with pytest.raises(Forbidden):
         store.capture(admin, private.id, episode(), shared=True)
     published = store.capture(writer, team.id, episode(source_type="publication"), shared=True)
-    assert store.search(reader, [team.id], "capacity") == [published.episode]
+    found = store.search(reader, [team.id], "capacity")
+    assert [hit.id for hit in found] == [published.episode.id]
     with pytest.raises(Forbidden):
         store.capture(reader, team.id, episode("blocked"), shared=True)
 
@@ -207,6 +210,7 @@ def test_projection_ambiguity_is_durable_and_rebuild_preserves_later_captures(se
     first = store.capture(admin, world.id, episode("one", project=True)).episode
     assert [e.id for e in store.pending_jobs(world.id)] == [first.id]
     lease = store.persistence.acquire_lease(store.projection_resource(world.id))
+    assert lease is not None
     store.mark_processing(world.id, first.id, lease=lease)
     store.persistence.release_lease(lease)
     restarted = MemoryStore(store.data_dir)
@@ -215,13 +219,15 @@ def test_projection_ambiguity_is_durable_and_rebuild_preserves_later_captures(se
     assert restarted.get_episode(admin, world.id, first.id).projection_state == "unknown"
     later = restarted.capture(admin, world.id, episode("later", project=True)).episode
     lease = restarted.persistence.acquire_lease(restarted.projection_resource(world.id))
+    assert lease is not None
     with pytest.raises(Unavailable):
         restarted.mark_processing(world.id, later.id, lease=lease)
     restarted.register_generation(world.id, "generation-two", lease=lease)
     restarted.activate_generation(world.id, "generation-two", [first.id], lease=lease)
     assert restarted.get_world(admin, world.id).generation == "generation-two"
     assert restarted.get_episode(admin, world.id, later.id).projection_state == "pending"
-    assert restarted.mark_processing(world.id, later.id, lease=lease).id == later.id
+    processed = restarted.mark_processing(world.id, later.id, lease=lease)
+    assert processed is not None and processed.id == later.id
     restarted.mark_projected(world.id, later.id, "generation-two", lease=lease)
     restarted.persistence.release_lease(lease)
     assert restarted.pending_jobs(world.id) == []
