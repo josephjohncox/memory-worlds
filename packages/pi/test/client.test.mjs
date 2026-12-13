@@ -125,19 +125,19 @@ test("search rejects unexpected remote mounts", async () => {
 });
 
 test("source evidence cannot be mislabeled as graph retrieval", async () => {
-  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", worlds: [world], results: [{ ...selection, content: "lexical evidence" }] }));
+  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ ...selection, content: "lexical evidence" }] }));
   await assert.rejects(client.searchScopes([selection], "word", "graph", 5), /mode mismatch/);
 });
 
 test("local results outside the explicit selected world and scope are rejected", async () => {
-  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", worlds: [world, { ...world, id: "other" }], results: [{ ...selection, world_id: "other", content: "out-of-scope" }] }));
+  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [world, { ...world, id: "other" }], results: [{ ...selection, world_id: "other", content: "out-of-scope" }] }));
   await assert.rejects(client.searchScopes([selection], "word", "source", 5), /unselected scope/);
 });
 
 const authority = "a".repeat(32), episodeId = "0123456789abcdef0123456789abcdef";
 const sourceWorld = { ...world, authority_id: authority };
 const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: "private", authority_id: authority, scope_id: selection.scope_id, occurred_at: "2026-05-01T10:00:00Z", world_name: "Private", scope_name: "Notes", snippet: "\u2026lexical evidence\u2026" };
-const sourceReply = row => reply({ mode: "source", worlds: [sourceWorld], results: [row] });
+const sourceReply = row => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [sourceWorld], results: [row] });
 
 test("source search accepts only the bounded current SourceHit", async () => {
   const ok = new MemoryWorldsClient("http://localhost", async () => "secret", async () => sourceReply(sourceRow));
@@ -165,7 +165,7 @@ test("source search accepts only the bounded current SourceHit", async () => {
 
 test("mounted source hits use the same strict SourceHit plus the mount", async () => {
   const mounted = { ...sourceRow, mount_id: "team" };
-  const reply1 = row => async () => reply({ results: [row], failures: [], complete: true });
+  const reply1 = row => async () => reply({ results: [row], failures: [], complete: true, state: "matched" });
   const ok = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(mounted)).searchMounts(["team"], "word", "source", 5);
   assert.equal(ok.complete, true);
   assert.equal(ok.results[0].mount_id, "team");

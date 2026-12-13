@@ -26,8 +26,10 @@ export interface SearchHit {
   occurred_at?: string; world_name?: string; scope_name?: string; role?: string | null; projection_state?: string;
   claim_status?: string; graph_episode_ids?: string[];
 }
+export type SourceSearchState = "matched" | "no_terms" | "no_match" | "partial" | "unavailable";
 export interface SearchResult {
   results: SearchHit[]; failures: { mount_id: string; error: string }[]; complete: boolean;
+  sourceState?: SourceSearchState; buildingScopes?: ScopeSelection[];
 }
 export interface Delivery {
   id: string; state: "pending" | "delivered" | "blocked";
@@ -133,10 +135,20 @@ function context(value: unknown): AgentContext {
   return { ...item, read_scopes: reads, write_scope: write } as unknown as AgentContext;
 }
 
+const recallErrors: ReadonlyMap<string, string> = new Map([
+  ["source_index_building", "Source index is still building. Repeat the search to continue."],
+  ["source_recall_busy", "Source recall is busy. Try again later."],
+  ["source_recall_timeout", "Source recall exceeded the server time budget. Narrow the search and try again."],
+]);
+function sourceSearchState(value: unknown): SourceSearchState {
+  if (value === "matched" || value === "no_terms" || value === "no_match" || value === "partial" || value === "unavailable") return value;
+  throw new Error("Invalid source search state");
+}
+
 export class MemoryWorldsError extends Error {
   constructor(readonly status: number, readonly code: string) {
-    // Do not return upstream bodies, URLs or headers: they may contain private input.
-    super(code === "source_index_building" ? "Source index is still building. Repeat the search to continue." : `Memory Worlds request failed (${status}, ${code})`);
+    // Error text comes from a fixed local allowlist, never upstream data.
+    super(recallErrors.get(code) ?? `Memory Worlds request failed (${status}, ${code})`);
     this.name = "MemoryWorldsError";
   }
 }
@@ -224,8 +236,9 @@ export class MemoryWorldsClient {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      const building = path === "/v1/search" && response.status === 503 && response.headers.get("Retry-After") === "0";
-      throw new MemoryWorldsError(response.status, building ? "source_index_building" : `http_${response.status}`);
+      const recallCode = response.status === 503 && (path === "/v1/search" || path === "/v1/sources/get")
+        ? response.headers.get("X-Memory-Worlds-Recall") : null;
+      throw new MemoryWorldsError(response.status, recallCode && recallErrors.has(recallCode) ? recallCode : `http_${response.status}`);
     }
     if (response.status === 204) return undefined;
     const reader = response.body?.getReader();
@@ -374,10 +387,14 @@ export class MemoryWorldsClient {
         const item = object(value);
         return { mount_id: string(item.mount_id), error: string(item.error) };
       });
-      return { results: results.slice(0, limit), failures, complete: response.complete === true };
+      const complete = response.complete === true;
+      const state = mode === "source" ? sourceSearchState(response.state) : undefined;
+      if (state && (complete === ["partial", "unavailable"].includes(state) ||
+          (state === "matched" && !results.length) || (["no_terms", "no_match", "unavailable"].includes(state) && results.length))) throw new Error("Inconsistent remote source search state");
+      return { results: results.slice(0, limit), failures, complete, sourceState: state };
     } catch {
       signal?.throwIfAborted();
-      return { results: [], failures: [{ mount_id: "router", error: "unavailable" }], complete: false };
+      return { results: [], failures: [{ mount_id: "router", error: "unavailable" }], complete: false, ...(mode === "source" && { sourceState: "unavailable" }) };
     }
   }
   async scopes(worldId: string, signal?: AbortSignal): Promise<Scope[]> {
@@ -484,7 +501,15 @@ export class MemoryWorldsClient {
       else string(recordType === "entity" ? hit.name : hit.fact);
       return { ...hit, ...selected, authority_id: authority, record_type: recordType } as SearchHit;
     });
-    return { results, failures: [], complete: true };
+    if (mode === "graph") return { results, failures: [], complete: true };
+    const state = sourceSearchState(result.state);
+    const buildingScopes = array(result.building_scopes).map(scopeSelection);
+    if (state === "unavailable" || (state === "matched" && !results.length) ||
+        ((state === "no_match" || state === "no_terms") && results.length) ||
+        (state === "partial") !== Boolean(buildingScopes.length) ||
+        new Set(buildingScopes.map(scopeKey)).size !== buildingScopes.length ||
+        buildingScopes.some(item => !allowed.has(scopeKey(item)) || results.some(hit => scopeKey(hit) === scopeKey(item)))) throw new Error("Inconsistent source search state");
+    return { results, failures: [], complete: state !== "partial", sourceState: state, buildingScopes };
   }
   async publishScope(destination: ScopeSelection, publication: ScopedPublication, signal?: AbortSignal): Promise<Receipt> {
     const response = object(await this.request(`${this.scopePath(destination)}/publications`, publication, signal));

@@ -30,7 +30,7 @@ const daemon = createServer(async (request, response) => {
   else if (request.url === "/v1/router/deliveries") response.end("[]");
   else if (request.url === "/v1/mounts") response.end(JSON.stringify([{ id: "team", name: "Team", url: "https://example.test", authority_id: "team-authority", world_ids: ["shared"], can_publish: true }]));
   else if (request.url === "/v1/scopes/flow") response.end(JSON.stringify({ allowed: true }));
-  else if (request.url === "/v1/search") response.end(JSON.stringify({ mode: "source", worlds: [world], results: [{ record_type: "source", id: "0123456789abcdef0123456789abcdef", source_id: "fixture-source", world_id: "private", authority_id: world.authority_id, scope_id: privateScope, occurred_at: world.created_at, world_name: "Private", scope_name: "Invocation", snippet: "fixture evidence" }] }));
+  else if (request.url === "/v1/search") response.end(JSON.stringify({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ record_type: "source", id: "0123456789abcdef0123456789abcdef", source_id: "fixture-source", world_id: "private", authority_id: world.authority_id, scope_id: privateScope, occurred_at: world.created_at, world_name: "Private", scope_name: "Invocation", snippet: "fixture evidence" }] }));
   else if (request.url === "/v1/router/publications") {
     published.push(JSON.parse(body));
     response.statusCode = 202;

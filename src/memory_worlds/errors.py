@@ -30,3 +30,11 @@ class Unavailable(MemoryError):
 
 class SourceIndexBuilding(Unavailable):
     code = "source_index_building"
+
+
+class SourceRecallBusy(Unavailable):
+    code = "source_recall_busy"
+
+
+class SourceRecallTimeout(Unavailable):
+    code = "source_recall_timeout"

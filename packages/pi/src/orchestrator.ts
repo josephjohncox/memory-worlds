@@ -122,7 +122,7 @@ export async function createIsolatedPiSession(runtime: SubagentRuntime, options:
         const input = raw as { query: string; mode?: "source" | "graph" };
         const graph = input.mode === "graph", selected = runtime.context.read_scopes.length > 0;
         const result = selected ? await runtime.client.searchScopes(runtime.context.read_scopes, input.query, graph ? "graph" : "source", graph ? 10 : 5, signal, graph) : { results: [], failures: [], complete: true };
-        const text = graph ? memoryContext(result, 16000) : formatSourceRecall(result, { limit: 5, maxChars: 16000, selected });
+        const text = graph ? memoryContext(result, 16000) : formatSourceRecall(result, { limit: 5, maxChars: 16000, selected }).text;
         return { content: [{ type: "text", text }], details: { records: result.results.length } };
       },
     },

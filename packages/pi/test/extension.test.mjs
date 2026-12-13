@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerMemoryWorlds } from "memory-worlds-pi";
-import { MemoryWorldsClient } from "memory-worlds-pi/client";
+import { MemoryWorldsClient, MemoryWorldsError } from "memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
 import { CONTEXT_TYPE, entryEpisode, expose, initialState, EXPOSURE_TYPE, memoryContext, RECEIPT_TYPE, restoreState, STATE_TYPE } from "../dist/state.js";
 
@@ -1080,6 +1080,60 @@ test("/memory get opens one original in explicitly selected scopes, bounded and 
   await outside.command(`get ${episodeId}`);
   assert.equal(outside.notices.at(-1).type, "error"); assert.doesNotMatch(outside.notices.at(-1).text, /START/);
   assert.equal(exposures(outside).length, used);
+});
+
+test("/memory get N resolves only displayed local rows and rechecks their scope", async () => {
+  const otherId = "1".repeat(32), remoteId = "2".repeat(32);
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  await f.command("get 2");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  f.client.searchScopes = async () => ({ results: [sourceHit(), sourceHit({ id: otherId })], failures: [], complete: true });
+  f.client.searchMounts = async () => ({ results: [sourceHit({ id: remoteId, mount_id: "team" })], failures: [], complete: true });
+  const opens = [];
+  f.client.getSource = async (id, scopes) => { opens.push({ id, scopes }); return episode({ id, content: "numbered original" }); };
+  await f.command("search bearing");
+  await f.command("get 2");
+  assert.match(f.notices.at(-1).text, /remote snippet/);
+  assert.deepEqual(opens, []);
+  await f.command("get 3");
+  assert.deepEqual(opens, [{ id: otherId, scopes: [selected] }]);
+  assert.match(f.notices.at(-1).text, /numbered original/);
+  f.client.getSource = async () => { throw new MemoryWorldsError(403, "http_403"); };
+  await f.command("get 3");
+  assert.doesNotMatch(f.notices.at(-1).text, /numbered original/);
+  await f.command("read none");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  await f.run("session_tree");
+  await f.command("get 3");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+});
+
+test("a truncated display cannot open an unseen numbered row", async () => {
+  const f = fixture({ retrieval: { maxChars: 340 } }); await f.run("session_start", { reason: "startup" });
+  const hidden = "3".repeat(32);
+  f.client.searchScopes = async () => ({ results: [sourceHit(), sourceHit({ id: hidden })], failures: [], complete: true });
+  f.client.getSource = async () => assert.fail("a hidden result must not be requested");
+  await f.command("search bearing");
+  assert(f.notices.at(-1).text.includes(episodeId));
+  assert(!f.notices.at(-1).text.includes(hidden));
+  await f.command("get 2");
+  assert.match(f.notices.at(-1).text, /Choose a displayed result number/);
+});
+
+test("source states do not present an incomplete or unparsed search as no match", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  f.client.searchScopes = async () => ({ results: [], failures: [], complete: true, sourceState: "no_terms" });
+  await f.command("search what was it");
+  assert.match(f.notices.at(-1).text, /No searchable terms/);
+  f.client.searchScopes = async () => ({ results: [], failures: [], complete: false, sourceState: "partial", buildingScopes: [selected] });
+  await f.command("search bearing");
+  assert.match(f.notices.at(-1).text, /partial.*still building/);
+  assert.doesNotMatch(f.notices.at(-1).text, /No matching/);
+  f.client.searchScopes = async () => { throw new MemoryWorldsError(503, "source_recall_timeout"); };
+  await f.command("search bearing");
+  assert.match(f.notices.at(-1).text, /server time budget/);
+  assert.doesNotMatch(f.notices.at(-1).text, /No matching/);
 });
 
 test("an open discards its text on cancellation, session change or a changed read selection", async () => {

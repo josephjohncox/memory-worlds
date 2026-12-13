@@ -187,7 +187,7 @@ the earlier eager design.
 | `/memory suggestions` | List held curation suggestions after live credential, context and flow checks (`curationSuggestions` only) |
 | `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
 | `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope |
-| `/memory get EPISODE_ID` | Open one local original (32-character lowercase hex ID) in the currently selected read scopes; no scope arguments |
+| `/memory get NUMBER_OR_ID` | Open a local result by its number in the last displayed search or by its stable episode ID |
 | `/memory alias project WORLD SCOPE` | Bind the project alias; `global` binds the other alias |
 | `/memory share WORLD SCOPE TEXT` | Publish selected text to another local scope |
 | `/memory sharing review WORLD SCOPE` | Classify future messages into proposals for user approval |
@@ -378,13 +378,17 @@ queues Graphiti extraction by default (`projectCaptured: true`). Set
 `projectCaptured: false` only for explicit source maintenance or recovery.
 `/memory search` ranks up to five source snippets (at most 320 characters each)
 from a per-scope keyword index and does not call the graph or a model. Each result
-shows the episode ID, timestamp, world/scope names and the scope IDs. Copy the ID
-into `/memory get`, which re-checks live authorization, shows the original up to
+shows the episode ID, timestamp, world/scope names and the scope IDs. Run
+`/memory get 2` to open the second displayed result, or use the stable ID in a
+new chat. Numbers do not survive a scope change or session switch. Opening a
+source checks live authorization, shows the original up to
 `retrieval.maxChars` (default 8000) with an explicit truncation marker, and
 records the scope exposure before the text reaches you or the model. The open is
 discarded if Pi is cancelled, the session changes or the read selection changes
 while it is in flight. Remote mount snippets are labeled remote and are not
-opened locally. Search and open never run at Pi startup or on ordinary prompts.
+opened locally. Search reports no searchable terms separately from no matches.
+If an index is still building, repeat the search to continue. Results from ready
+scopes are shown as partial. The default profile does not search automatically.
 `/graph search` retrieves relationship evidence.
 
 Only future user/assistant text on the active branch is captured automatically.

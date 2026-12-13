@@ -1,11 +1,14 @@
 """Explicit lexical source recall: ranked snippets, not full episodes."""
 
+import asyncio
 import os
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -418,7 +421,16 @@ def test_http_source_hits_and_scoped_get_do_not_discover_scopes(tmp_path):
         )
         assert found.status_code == 200, found.text
         body = found.json()
-        assert body["mode"] == "source"
+        assert body["mode"] == "source" and body["state"] == "matched"
+        assert body["building_scopes"] == []
+        for query, state in [("unrelated", "no_match"), ("what was it?", "no_terms")]:
+            response = api.post(
+                "/v1/search",
+                json={"world_ids": [world.id], "query": query, "mode": "source"},
+                headers=headers,
+            )
+            assert response.status_code == 200
+            assert response.json()["state"] == state and response.json()["results"] == []
         hit = body["results"][0]
         assert set(hit) == {
             "record_type",
@@ -472,13 +484,54 @@ def test_http_source_hits_and_scoped_get_do_not_discover_scopes(tmp_path):
     )
 
 
-def test_postgres_source_ranking_skips_without_harness(tmp_path):
+def test_http_distinguishes_a_cold_index_and_partial_results(tmp_path, monkeypatch):
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    cold = store.create_scope(
+        owner, world.id, CreateScope(kind=ScopeKind.AGENT_PERSISTENT, name="Cold")
+    )
+    warm = ScopeSelection(world_id=world.id, scope_id=world.scope_id)
+    selected_cold = ScopeSelection(world_id=world.id, scope_id=cold.id)
+    store.capture(owner, world.id, episode("warm", "warm canary", datetime.now(UTC)))
+    assert store.search(owner, [world.id], "canary")
+    store.capture(
+        owner, world.id, episode("cold", "cold canary", datetime.now(UTC), scope_id=cold.id)
+    )
+    monkeypatch.setattr(source_index, "_MAX_BUILD_BATCHES", 0)
+    with TestClient(create_app(tmp_path, store=store)) as api:
+
+        def query(scopes):
+            return api.post(
+                "/v1/search",
+                json={
+                    "scopes": [item.model_dump(mode="json") for item in scopes],
+                    "query": "canary",
+                    "mode": "source",
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        unavailable = query([selected_cold])
+        assert unavailable.status_code == 503
+        assert unavailable.headers["x-memory-worlds-recall"] == "source_index_building"
+        partial = query([selected_cold, warm])
+        assert partial.status_code == 200 and partial.json()["state"] == "partial"
+        assert partial.json()["building_scopes"] == [selected_cold.model_dump(mode="json")]
+        assert [hit["source_id"] for hit in partial.json()["results"]] == ["warm"]
+
+
+def _postgres_store(tmp_path):
     filename = os.environ.get("MEMORY_WORLDS_TEST_POSTGRES_DSN_FILE")
     if not filename:
         pytest.skip("an isolated PostgreSQL test database was not configured")
     with Path(filename).open() as dsn:
         url = dsn.read().strip()
-    store = MemoryStore(tmp_path / "pg", url, authority_id=uuid4().hex)
+    return MemoryStore(tmp_path / "pg", url, authority_id=uuid4().hex)
+
+
+def test_postgres_source_ranking_skips_without_harness(tmp_path):
+    store = _postgres_store(tmp_path)
     try:
         world, token = store.bootstrap("alice")
         owner = store.authenticate(token)
@@ -496,5 +549,68 @@ def test_postgres_source_ranking_skips_without_harness(tmp_path):
         assert "content" not in hits[0].model_dump()
         assert [hit.source_id for hit in store.search(owner, [world.id], "café")] == ["pg"]
         assert store.search(owner, [world.id], "unrelated") == []
+    finally:
+        store.persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_postgres_recall_timeout_releases_abandoned_slot_without_starving_other_routes(
+    tmp_path, monkeypatch
+):
+    store = _postgres_store(tmp_path)
+    world, token = store.bootstrap("alice")
+    headers = {"Authorization": f"Bearer {token}"}
+    app = create_app(tmp_path, store=store)
+    entered, finished = threading.Event(), threading.Event()
+    original = source_index._rows_postgres
+    monkeypatch.setattr(source_index, "_POSTGRES_RECALL_SLOTS", threading.BoundedSemaphore(1))
+    monkeypatch.setattr(source_index, "_POSTGRES_RECALL_SECONDS", 0.9)
+
+    def slow(store, db, query, limit):
+        entered.set()
+        try:
+            db.exec_driver_sql("SELECT pg_sleep(10)")
+            return original(store, db, query, limit)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(source_index, "_rows_postgres", slow)
+    body = {"world_ids": [world.id], "query": "needle", "mode": "source"}
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+            ) as api,
+        ):
+            abandoned = asyncio.create_task(api.post("/v1/search", json=body, headers=headers))
+            assert await asyncio.to_thread(entered.wait, 3)
+            abandoned.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await abandoned
+            busy = await api.post("/v1/search", json=body, headers=headers)
+            assert busy.status_code == 503 and busy.json()["error"] == "source_recall_busy"
+            assert not finished.is_set(), "the server must hold admission while abandoned work runs"
+            assert (await api.get("/v1/worlds", headers=headers)).status_code == 200
+            assert (await api.get("/readyz")).status_code == 200
+            completed = await asyncio.to_thread(finished.wait, 3)
+            assert completed, "PostgreSQL did not cancel its statement"
+            # The cancelled statement rolled back. Observe a timeout on a later
+            # admitted request rather than relying on the cancelled client reply.
+            for _ in range(20):
+                response = await api.post("/v1/search", json=body, headers=headers)
+                if response.json()["error"] != "source_recall_busy":
+                    assert response.status_code == 503
+                    assert response.json()["error"] == "source_recall_timeout"
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("The abandoned worker did not return its admission slot")
+            monkeypatch.setattr(source_index, "_rows_postgres", original)
+            recovered = await api.post("/v1/search", json=body, headers=headers)
+            assert recovered.status_code == 200 and recovered.json()["state"] == "no_match"
+        with store.persistence.control() as db:
+            assert db.exec_driver_sql("SHOW statement_timeout").scalar_one() == "0"
     finally:
         store.persistence.close()

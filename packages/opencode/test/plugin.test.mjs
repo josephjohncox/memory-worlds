@@ -63,7 +63,7 @@ test("discovery selects visible metadata without changing configured search scop
     if (path.endsWith("/scopes")) return json([{ ...worldScope, content: "not-metadata" }]);
     if (path === "/v1/search") {
       assert.deepEqual(body.scopes, [selected]);
-      return json({ mode: body.mode, worlds: [world], results: [sourceRow] });
+      return json({ mode: body.mode, state: "matched", building_scopes: [], worlds: [world], results: [sourceRow] });
     }
     assert.fail(path);
   });
@@ -87,7 +87,7 @@ test("source search accepts only the bounded current SourceHit", async t => {
     { ...sourceRow, occurred_at: "2026-10-21T12:00:00" }, { ...sourceRow, scope_name: undefined },
     { ...selected, id: "episode", content: "Evidence." },
   ]) {
-    const f = await fixture(t, () => json({ mode: "source", worlds: [world], results: [row] }));
+    const f = await fixture(t, () => json({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [row] }));
     await assert.rejects(f.tools.memory_search.execute({ query: "Evidence", mode: "source" }, context()), /operation failed/);
   }
 });
@@ -102,7 +102,7 @@ test("graph recall uses the fixed selection and default retrieval settings", asy
 });
 
 test("a search result from an unselected scope fails closed", async t => {
-  const f = await fixture(t, () => json({ mode: "source", worlds: [world], results: [{ ...sourceRow, scope_id: otherId }] }));
+  const f = await fixture(t, () => json({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ ...sourceRow, scope_id: otherId }] }));
   await assert.rejects(f.tools.memory_search.execute({ query: "Evidence", mode: "source" }, context()), /unselected scope/);
 });
 

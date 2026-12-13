@@ -44,7 +44,7 @@ test("scoped searches preserve entity and fact provenance and reject sibling sco
   assert.deepEqual(sent.scopes, [selection]); assert.equal(sent.include_entities, true);
   assert.deepEqual(result.results.map(hit => hit.record_type), ["entity", "fact"]);
   assert(result.results.every(hit => hit.authority_id === "authority" && hit.scope_id === privateId));
-  const hostile = new MemoryWorldsClient("http://localhost", async () => "token", async () => reply({ mode: "source", worlds: [world], results: [{ ...selection, scope_id: siblingId, content: "sibling secret" }] }));
+  const hostile = new MemoryWorldsClient("http://localhost", async () => "token", async () => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ ...selection, scope_id: siblingId, content: "sibling secret" }] }));
   await assert.rejects(hostile.searchScopes([selection], "bearing", "source", 5), /unselected/);
 });
 
@@ -221,7 +221,7 @@ test("isolated memory_search defaults to bounded source snippets and memory_get 
   const hit = { record_type: "source", id: episodeId, source_id: "n", world_id: "personal", authority_id: authority, scope_id: privateId, occurred_at: "2026-05-01T10:00:00Z", world_name: "Personal", scope_name: "Notes", snippet: "\u2026delegated lexical snippet" };
   const client = new MemoryWorldsClient("http://127.0.0.1:8787", async () => "synthetic-child", async (url, options) => {
     const body = JSON.parse(options.body); requests.push({ path: new URL(url).pathname, body });
-    if (requests.at(-1).path === "/v1/search") return reply({ mode: "source", worlds: [sourceWorld], results: [hit] });
+    if (requests.at(-1).path === "/v1/search") return reply({ mode: "source", state: "matched", building_scopes: [], worlds: [sourceWorld], results: [hit] });
     if (requests.at(-1).path === "/v1/sources/get") return reply({ ...sourceWorld, ...selection, id: episodeId, content: "full delegated original", occurred_at: hit.occurred_at, source_id: "n", sequence: 1, digest: "d" });
     assert.fail("unexpected request");
   });

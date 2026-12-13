@@ -146,6 +146,8 @@ class SearchRequest(Model):
             raise ValueError("Select at least one world or scope")
         if self.scope_id is not None and self.scopes:
             raise ValueError("Use scope_id or scopes, not both")
+        if len(self.world_ids) + len(self.scopes) > 50:
+            raise ValueError("Select at most 50 worlds and scopes in total")
         return self
 
 
@@ -166,8 +168,10 @@ class SourceHit(Model):
 
 class SourceSearchResponse(Model):
     mode: Literal["source"]
+    state: Literal["matched", "no_match", "no_terms", "partial"]
     results: list[SourceHit]
     worlds: list["World"]
+    building_scopes: list["ScopeSelection"] = Field(default_factory=list, max_length=50)
 
 
 class GraphSearchResponse(Model):

@@ -58,7 +58,7 @@ function answer(path, body) {
   if (path === `/v1/worlds/private/scopes/${privateScope}`) return scope;
   if (path === "/v1/contexts") return { ...JSON.parse(body), id: contextId, credential_id: "fixture", invocation_id: contextId, created_at: timestamp };
   if (path === "/v1/scopes/flow") return { allowed: true };
-  if (path === "/v1/search") return { mode: "source", worlds: [world], results: [{ record_type: "source", id: "0123456789abcdef0123456789abcdef", source_id: "audit-source", world_id: "private", authority_id: world.authority_id, scope_id: privateScope, occurred_at: timestamp, world_name: "Private", scope_name: "Notes", snippet: recallEvidence }] };
+  if (path === "/v1/search") return { mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ record_type: "source", id: "0123456789abcdef0123456789abcdef", source_id: "audit-source", world_id: "private", authority_id: world.authority_id, scope_id: privateScope, occurred_at: timestamp, world_name: "Private", scope_name: "Notes", snippet: recallEvidence }] };
   throw new Error("Unexpected fixture endpoint");
 }
 

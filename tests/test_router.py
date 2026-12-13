@@ -72,7 +72,7 @@ def publication(env, source="note", **changes):
         occurred_at=datetime(2026, 10, 20, tzinfo=UTC),
     )
     data.update(changes)
-    return RoutedPublication(**data)
+    return RoutedPublication.model_validate(data)
 
 
 class InterceptTransport(httpx.AsyncBaseTransport):
@@ -163,6 +163,7 @@ async def test_private_remote_worlds_cannot_be_federated_or_receive_publications
         "results": [],
         "failures": [{"mount_id": "work", "error": "remote_world_is_private"}],
         "complete": False,
+        "state": "unavailable",
     }
     queued = e.router.publish(e.alice, publication(e, world_id=e.private.id))
     await e.router.run_once()

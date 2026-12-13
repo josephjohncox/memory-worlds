@@ -62,6 +62,13 @@ export class ServiceSession {
     });
     if (!response.ok) {
       await response.body?.cancel();
+      if (path === "/v1/search" && response.status === 503) {
+        switch (response.headers.get("X-Memory-Worlds-Recall")) {
+          case "source_index_building": throw new MemoryWorldsError("Source index is still building");
+          case "source_recall_busy": throw new MemoryWorldsError("Source recall is busy");
+          case "source_recall_timeout": throw new MemoryWorldsError("Source recall timed out; narrow the search");
+        }
+      }
       throw new MemoryWorldsError(`Memory Worlds request failed (HTTP ${response.status})`);
     }
     const reader = response.body?.getReader();
@@ -125,7 +132,11 @@ export class ServiceSession {
       text(item.fact);
       return { ...pick(item, ["id", "source_id", "fact", "fact_id", "occurred_at", "source_ref", "role", "claim_status", "graph_episode_ids", "projection_state"]), ...selected, authority_id: authority, record_type: "fact" };
     });
-    return { results: results.slice(0, limit), complete: true };
+    if (mode === "graph") return { results: results.slice(0, limit), complete: true };
+    const state = text(result.state);
+    if (!["matched", "no_match", "no_terms", "partial"].includes(state)) throw new Error();
+    if ((state === "matched" && !results.length) || (["no_match", "no_terms"].includes(state) && results.length)) throw new Error();
+    return { results: results.slice(0, limit), complete: state !== "partial", state };
   }
 
   async capture(payload: Record<string, unknown>, prepare: (request: Record<string, unknown>, target: ScopeSelection) => Promise<Record<string, unknown>>): Promise<unknown> {

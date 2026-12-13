@@ -2012,6 +2012,14 @@
       "SourceSearchResponse": {
         "additionalProperties": false,
         "properties": {
+          "building_scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeSelection"
+            },
+            "maxItems": 50,
+            "title": "Building Scopes",
+            "type": "array"
+          },
           "mode": {
             "const": "source",
             "title": "Mode",
@@ -2024,6 +2032,16 @@
             "title": "Results",
             "type": "array"
           },
+          "state": {
+            "enum": [
+              "matched",
+              "no_match",
+              "no_terms",
+              "partial"
+            ],
+            "title": "State",
+            "type": "string"
+          },
           "worlds": {
             "items": {
               "$ref": "#/components/schemas/World"
@@ -2034,6 +2052,7 @@
         },
         "required": [
           "mode",
+          "state",
           "results",
           "worlds"
         ],

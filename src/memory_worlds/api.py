@@ -16,7 +16,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from . import __version__
 from .auth import AuthConfig, OIDCAuthenticator
 from .curation import CurationRequest, CurationResult, CurationService
-from .errors import MemoryError, SourceIndexBuilding, Unauthorized, Unavailable
+from .errors import (
+    MemoryError,
+    SourceIndexBuilding,
+    SourceRecallBusy,
+    SourceRecallTimeout,
+    Unauthorized,
+    Unavailable,
+)
 from .identity_names import (
     CreateIdentity,
     IdentityKind,
@@ -58,6 +65,7 @@ from .mounts import MountConfig, MountView
 from .operations import BackupRequest, BackupService
 from .outbox import Delivery, RoutedPublication, RouterSearch
 from .router import WorldRouter
+from .source_index import source_search_response
 from .store import MemoryStore
 
 bearer = HTTPBearer(auto_error=False)
@@ -149,8 +157,9 @@ def create_app(
     @app.exception_handler(MemoryError)
     async def memory_error(_request: Request, exc: MemoryError):
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
-        if isinstance(exc, SourceIndexBuilding):
-            headers["Retry-After"] = "0"
+        if isinstance(exc, (SourceIndexBuilding, SourceRecallBusy, SourceRecallTimeout)):
+            headers["X-Memory-Worlds-Recall"] = exc.code
+            headers["Retry-After"] = "0" if isinstance(exc, SourceIndexBuilding) else "1"
         return JSONResponse(
             status_code=exc.status,
             content={"error": exc.code, "detail": str(exc)},
@@ -473,27 +482,11 @@ def create_app(
         selections = [(wid, body.scope_id) for wid in body.world_ids]
         selections.extend((s.world_id, s.scope_id) for s in body.scopes)
 
-        def selected_worlds():
-            return [
-                store.get_world(user, wid, scope_id=sid) for wid, sid in dict.fromkeys(selections)
-            ]
-
         if body.mode == "source":
-
-            def source_search():
-                # Store search authorizes the full selection before opening any scope journal.
-                rows = store.search(
-                    user,
-                    body.world_ids,
-                    body.query,
-                    body.limit,
-                    scope_id=body.scope_id,
-                    scopes=body.scopes,
-                )
-                return SourceSearchResponse(mode="source", results=rows, worlds=selected_worlds())
-
-            return await asyncio.to_thread(source_search)
-        selected = selected_worlds()
+            return await asyncio.to_thread(source_search_response, store, user, body)
+        selected = [
+            store.get_world(user, wid, scope_id=sid) for wid, sid in dict.fromkeys(selections)
+        ]
         if graph is None:
             raise Unavailable("graph processing is not configured; source search is available")
         kwargs = {"include_entities": True} if body.include_entities else {}

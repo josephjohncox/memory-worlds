@@ -262,6 +262,7 @@ export default function(pi) {
   assert(found.includes(longId) && found.includes(head) && found.includes(`${metadata.world.id}/${selected.scope_id}`), "search shows the copyable ID, snippet and scope");
   assert(!found.includes(tail), "search must not render the full note");
   const opened = await run(`/memory get ${longId}`);
+  assert.equal(await run("/memory get 1"), opened, "the displayed result number opens the same original as its stable ID");
   assert(opened.includes(longNote.slice(0, 8000)) && !opened.includes(tail), "get returns the original up to the configured UI length");
   assert(opened.includes(`[truncated: showing the first 8000 of ${[...longNote].length} characters]`), "get marks truncation");
   assert((await run(`/memory get ${shortId}`)).endsWith(`\n${shortNote}`), "a short original opens exactly");
@@ -275,6 +276,7 @@ export default function(pi) {
   const newContext = JSON.parse(newStatus.message).agentContext;
   assert.equal(newContext.agent_id, namedAgent.id);
   assert.notEqual(newContext.invocation_id, previousInvocation);
+  assert.match(await run("/memory get 1"), /Run \/memory search first/, "result numbers do not survive a new chat");
   const freshStart = messages.length;
   assert.equal((await command({ type: "prompt", message: "/memory suggestions" })).success, true);
   assert(messages.slice(freshStart).some(message => message.method === "notify" && message.message?.includes("No held suggestions")), "Unapproved suggestions must not carry into a fresh chat");

@@ -23,22 +23,33 @@ import json
 import re
 import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from threading import BoundedSemaphore
 from uuid import UUID
 
-from sqlalchemy import cast, func, literal_column, select
+from sqlalchemy import cast, event, func, literal_column, select
 from sqlalchemy.dialects.postgresql import JSON
+from sqlalchemy.exc import DBAPIError
 
 from . import lifecycle
-from .errors import NotFound, SourceIndexBuilding, Unavailable
-from .models import ScopeSelection, SourceHit
+from .errors import (
+    NotFound,
+    SourceIndexBuilding,
+    SourceRecallBusy,
+    SourceRecallTimeout,
+    Unavailable,
+)
+from .models import ScopeSelection, SearchRequest, SourceHit, SourceSearchResponse
 
 SNIPPET_LIMIT = 320
 _MAX_TERMS = 32
 _INDEX_BATCH = 16
 _INDEX_SECONDS = 0.5
 _MAX_BUILD_BATCHES = 128
+_POSTGRES_RECALL_SECONDS = 2
+_POSTGRES_RECALL_SLOTS = BoundedSemaphore(4)
 _TOKEN = re.compile(r"[^\W_]+")
 _STOPWORDS = frozenset(
     """
@@ -179,6 +190,61 @@ def _require_sqlite(connection) -> None:
         raise Unavailable("Source search requires SQLite JSON functions")
     if int(_run(connection, "PRAGMA secure_delete").scalar_one()) != 1:
         raise Unavailable("Source search requires SQLite secure_delete")
+
+
+def _deadline_remaining(deadline: float) -> int:
+    remaining_ms = int((deadline - time.monotonic()) * 1000)
+    if remaining_ms <= 0:
+        raise SourceRecallTimeout("Source recall exceeded the server time budget")
+    return remaining_ms
+
+
+@contextmanager
+def _postgres_recall(store):
+    """Reserve only a few server workers for recall, even if their clients leave."""
+    if not store.persistence.is_postgres:
+        yield
+        return
+    if not _POSTGRES_RECALL_SLOTS.acquire(blocking=False):
+        raise SourceRecallBusy("Source recall capacity is busy")
+    deadline = time.monotonic() + _POSTGRES_RECALL_SECONDS
+    from psycopg.errors import QueryCanceled
+
+    try:
+        with store.persistence.control() as db:
+            existing = int(
+                db.exec_driver_sql(
+                    "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'"
+                ).scalar_one()
+            )
+
+            def set_remaining(connection, _cursor, _statement, _params, _context, _executemany):
+                remaining = _deadline_remaining(deadline)
+                if existing:
+                    remaining = min(existing, remaining)
+                # A separate ordinary cursor also works when the query itself
+                # uses SQLAlchemy's server-side streaming cursor.
+                with connection.connection.driver_connection.cursor() as control:
+                    control.execute(
+                        "SELECT pg_catalog.set_config('statement_timeout', %s, true)",
+                        (f"{remaining}ms",),
+                    )
+
+            event.listen(db, "before_cursor_execute", set_remaining)
+            try:
+                yield
+                _deadline_remaining(deadline)
+            finally:
+                event.remove(db, "before_cursor_execute", set_remaining)
+    except QueryCanceled:
+        raise SourceRecallTimeout("Source recall exceeded the server time budget") from None
+    except (DBAPIError, Unavailable) as error:
+        failure = error if isinstance(error, DBAPIError) else error.__cause__
+        if isinstance(failure, DBAPIError) and getattr(failure.orig, "sqlstate", None) == "57014":
+            raise SourceRecallTimeout("Source recall exceeded the server time budget") from None
+        raise
+    finally:
+        _POSTGRES_RECALL_SLOTS.release()
 
 
 def _index_progress(connection):
@@ -332,7 +398,9 @@ def _authorize(store, principal, world_ids, scope_id, scopes) -> list[_Scope]:
     pairs.extend((item.world_id, item.scope_id) for item in scopes or [])
     chosen: list[_Scope] = []
     seen: set[tuple[str, str]] = set()
-    with store._control() as db:
+    # These read-only checks need no control write lock. The final check sees
+    # revocations committed during ranking, and the authority guard fences erasure.
+    with store.persistence.control() as db:
         store._principal(db, principal)
         for world_id, sid in pairs:
             scope = store._scope_authorized(db, principal, world_id, sid)
@@ -353,7 +421,7 @@ def _authorize(store, principal, world_ids, scope_id, scopes) -> list[_Scope]:
 
 
 def _recheck(store, principal, scopes: list[_Scope]) -> None:
-    with store._control() as db:
+    with store.persistence.control() as db:
         store._principal(db, principal)
         for scope in scopes:
             store._scope_authorized(db, principal, scope.world_id, scope.scope_id)
@@ -363,24 +431,78 @@ def search_sources(
     store, principal, world_ids, query: str, limit: int, scope_id, scopes
 ) -> list[SourceHit]:
     """Authorize every selection, then rank only those scopes."""
+    with _postgres_recall(store):
+        rows, building = _search_sources(
+            store, principal, world_ids, lexical_terms(query), limit, scope_id, scopes
+        )
+        if building:
+            raise SourceIndexBuilding("Source index is still building; repeat the search")
+        return rows
+
+
+def source_search_response(store, principal, request: SearchRequest) -> SourceSearchResponse:
+    terms = lexical_terms(request.query)
+    pairs = [(world, request.scope_id) for world in request.world_ids]
+    pairs.extend((item.world_id, item.scope_id) for item in request.scopes)
+    with _postgres_recall(store):
+        rows, building = _search_sources(
+            store,
+            principal,
+            request.world_ids,
+            terms,
+            request.limit,
+            request.scope_id,
+            request.scopes,
+        )
+        worlds = [
+            store.get_world(principal, world, scope_id=scope)
+            for world, scope in dict.fromkeys(pairs)
+        ]
+        if building:
+            return SourceSearchResponse(
+                mode="source",
+                state="partial",
+                results=rows,
+                worlds=worlds,
+                building_scopes=building,
+            )
+        return SourceSearchResponse(
+            mode="source",
+            state="matched" if rows else "no_match" if terms else "no_terms",
+            results=rows,
+            worlds=worlds,
+        )
+
+
+def _search_sources(store, principal, world_ids, terms: list[str], limit: int, scope_id, scopes):
     if not 1 <= limit <= 100:
         raise ValueError("Search limit must be between 1 and 100")
     selected = _authorize(store, principal, world_ids, scope_id, scopes)
-    terms = lexical_terms(query)
     if not terms:
-        return []
-    budget = _BuildBudget(time.monotonic() + _INDEX_SECONDS, _MAX_BUILD_BATCHES)
-    if not store.persistence.is_postgres:
-        for scope in selected:
-            _ensure_sqlite_index(store, scope, budget)
-    # Do not hold the maintenance guard over each first-use build. Once the indexes
-    # are ready, fence lifecycle operations across the final multi-scope read.
+        return [], []
+    building: list[ScopeSelection] = []
     if store.persistence.is_postgres:
-        with store.persistence.control():
-            fused = _collect(store, principal, selected, terms, limit)
+        fused = _collect(store, selected, terms, limit)
+        _recheck(store, principal, selected)
     else:
+        budget = _BuildBudget(time.monotonic() + _INDEX_SECONDS, _MAX_BUILD_BATCHES)
+        ready: list[_Scope] = []
+        for scope in selected:
+            try:
+                _ensure_sqlite_index(store, scope, budget)
+            except SourceIndexBuilding:
+                building.append(
+                    ScopeSelection(world_id=scope.world_id, scope_id=UUID(scope.scope_id))
+                )
+            else:
+                ready.append(scope)
+        # Partial builds release the writer between batches. Fence lifecycle only
+        # across the final read, and check even the scopes still building.
         with store.persistence.operation_guard():
-            fused = _collect(store, principal, selected, terms, limit)
+            fused = _collect(store, ready, terms, limit)
+            _recheck(store, principal, selected)
+        if building and not ready:
+            raise SourceIndexBuilding("Source index is still building; repeat the search")
     # Rank comes from each journal alone. Raw BM25 and ts_rank are not merged.
     fused.sort(
         key=lambda item: (
@@ -389,25 +511,23 @@ def search_sources(
             item.hit.id,
         )
     )
-    return [item.hit for item in fused[:limit]]
+    return [item.hit for item in fused[:limit]], building
 
 
-def _collect(store, principal, selected: list[_Scope], terms: list[str], limit: int):
-    found = [
+def _collect(store, selected: list[_Scope], terms: list[str], limit: int):
+    return [
         candidate for scope in selected for candidate in _candidates(store, scope, terms, limit)
     ]
-    _recheck(store, principal, selected)
-    return found
 
 
 def read_source(store, principal, episode_id: str, scopes: list[ScopeSelection]):
     """Open one episode in the explicitly submitted scopes, or fail generically."""
     guard = (
-        store.persistence.control
+        _postgres_recall(store)
         if store.persistence.is_postgres
-        else store.persistence.operation_guard
+        else store.persistence.operation_guard()
     )
-    with guard():
+    with guard:
         return _read_source(store, principal, episode_id, scopes)
 
 
