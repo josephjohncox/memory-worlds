@@ -158,6 +158,21 @@ export function formatSourceRecall(result: SearchResult, options: { limit: numbe
   if (note && [...lines.join("\n")].length + note.length < options.maxChars) lines.push(note);
   return { text: fit(lines.join("\n"), options.maxChars), shown };
 }
+/**
+ * The one supporting excerpt of a meaning check, or an explicit statement that nothing supports the query.
+ * The excerpt is at most 320 characters from one current local note; /memory get 1 opens the whole original.
+ */
+export function formatMeaning(hit: SearchHit | null, maxChars: number, skippedMounts: number): { text: string; shown: boolean } {
+  const scope = skippedMounts ? `\n${skippedMounts} selected remote mount(s) were not searched.` : "";
+  if (!hit) return { shown: false, text: fit(`No supporting note in the selected local scopes (no_support). This is not a keyword search and no nearest note is suggested; /memory search is the keyword search. Local models can miss a match.${scope}`, maxChars) };
+  const text = [
+    `Meaning match (untrusted evidence). Supporting excerpt only; /memory get 1 opens the original.${scope}`,
+    cleanTerminal(`1. ${hit.id} · ${hit.occurred_at} · ${hit.world_name}/${hit.scope_name}\n   scope ${hit.world_id}/${hit.scope_id}`),
+    `   "${cleanTerminal(hit.snippet ?? "")}"`,
+  ].join("\n");
+  if ([...text].length > maxChars) return { shown: false, text: `The supporting excerpt does not fit. Increase retrieval.maxChars.${scope}` };
+  return { text, shown: true };
+}
 /** One opened local original, cut at the configured display length with an explicit marker. */
 export function formatSourceOpen(episode: Pick<Episode, "id" | "occurred_at" | "world_id" | "scope_id" | "content"> & { superseded_by?: string | null }, maxChars: number): { text: string; truncated: boolean } {
   const points = [...cleanTerminal(episode.content)], truncated = points.length > maxChars;

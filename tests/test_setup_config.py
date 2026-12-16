@@ -465,3 +465,41 @@ def test_curation_has_one_setup_serialization_and_strict_settings(tmp_path):
         )
     with pytest.raises(ValidationError):
         configuration(tmp_path, curation={"mode": "ollama", "model": "llama3:cloud"})
+
+
+def test_semantic_setup_is_absent_until_both_local_models_are_selected(tmp_path):
+    config = configuration(tmp_path)
+    assert config.semantic is None
+    assert "semantic" not in config.model_dump(mode="json")
+    assert "[semantic]" not in config_bytes(config).decode()
+    selected = configuration(
+        tmp_path,
+        semantic={"embedding_model": "fixture-embed", "verifier_model": "fixture-verify"},
+    )
+    assert selected.semantic is not None
+    assert selected.semantic.origin == "http://127.0.0.1:11434"
+    rendered = config_bytes(selected).decode()
+    assert "[semantic]" in rendered
+    assert "api_key" not in rendered
+    location = tmp_path / "setup.toml"
+    save_config(selected, location)
+    assert load_config(location).digest == selected.digest
+    with pytest.raises(ValidationError):
+        configuration(tmp_path, semantic={"embedding_model": "fixture-embed"})
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            semantic={
+                "embedding_model": "fixture-embed",
+                "verifier_model": "llama3:cloud",
+            },
+        )
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            semantic={
+                "embedding_model": "fixture-embed",
+                "verifier_model": "fixture-verify",
+                "origin": "http://10.1.2.3:11434",
+            },
+        )

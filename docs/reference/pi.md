@@ -82,6 +82,7 @@ resolve to absolute paths. This is user configuration, never project-local.
 | `reviewCorrections` | `false`; requires a host-supplied review callback |
 | `sharing` | Unset; classifier policy, enabled per chat by the user |
 | `curationSuggestions` | `false` in manual profiles. Setup enables it in the personal profile in `rules` mode. Requires a loopback `url` and a private `writeScope` |
+| `semanticSearch` | `false`. Allows the manual `/memory meaning QUERY` command. Requires a literal `127.0.0.1` or `[::1]` `url` (not `localhost`), and the daemon needs its own `[semantic]` models |
 | `cliPath` | `memory-worlds`; trusted local Python CLI for directory import |
 
 Retrieval permits `source` or `graph`, a limit of 1–20 and `maxChars` of
@@ -188,6 +189,7 @@ the earlier eager design.
 | `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
 | `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope; replaced sources are omitted |
 | `/memory search --history QUERY` | The same search over local read scopes only, including replaced sources, each with its immediate `superseded by ID`; remote mounts are not searched and the output says so |
+| `/memory meaning QUERY` | Optional manual check of the selected local read scopes for one supporting excerpt (`semanticSearch` only). Shows one sourced excerpt of at most 320 characters, or `no_support`; `/memory get 1` opens its original. Not a keyword search and never a fallback to one |
 | `/memory get NUMBER_OR_ID` | Open a local result by its number in the last displayed search or by its stable episode ID; shows `superseded by ID` when the source was replaced |
 | `/memory supersede OLD_ID REPLACEMENT_ID` | Link two of your own private sources in the current private target: the old one stops appearing in ordinary search. Stable 32-character IDs only; result numbers are refused |
 | `/memory alias project WORLD SCOPE` | Bind the project alias; `global` binds the other alias |
@@ -392,6 +394,55 @@ opened locally. Search reports no searchable terms separately from no matches.
 If an index is still building, repeat the search to continue. Results from ready
 scopes are shown as partial. The default profile does not search automatically.
 `/graph search` retrieves relationship evidence.
+
+### Optional local meaning check
+
+`/memory meaning QUERY` is a user-only, read-only command for small collections of
+short notes. It is off unless the Pi profile sets `"semanticSearch": true` **and**
+the daemon has its own `[semantic]` embedding and verifier models (see
+[local short-note meaning](setup.md#local-short-note-meaning)). Pi does not install
+or pull models. With the profile off, the command makes no request, reads no token
+and opens no connection. Pi calls `POST /v1/sources/meaning` only for this command: not at
+startup, on a prompt, from a hook, or from a model tool, and the profile `url`
+must be literal `127.0.0.1` or `[::1]`. Pi reports any selected remote mounts
+that it skipped.
+
+Pi sends the query (1 to 1,000 characters) and the selected local read scopes to
+the daemon. One to eight explicit scopes are accepted; with more, select fewer
+(`/memory read none`, then `/memory read WORLD SCOPE`). The daemon sends the
+query and up to 32,000 characters of raw note text to Ollama. It embeds at most
+64 current notes, at most 2,400 characters each, and refuses larger selections
+instead of truncating them. A loopback URL does not stop Ollama from sending
+data off the machine. Before enabling meaning for private notes, set
+`OLLAMA_NO_CLOUD=1` on the Ollama server and restart it.
+
+Pi then shows either:
+
+- one supporting excerpt (at most 320 characters) from one current note, with its
+  episode ID, timestamp and scope, as untrusted evidence. Pi records the scope
+  exposure before showing it, and `/memory get 1` opens the whole original the
+  excerpt came from. Only the exact excerpt is shown, never a paraphrase or a
+  summary. If the full excerpt and its reference do not fit `retrieval.maxChars`,
+  Pi reports that instead and does not assign a number.
+- `no_support`: no selected note supports the query. This is not a nearest
+  suggestion and is not a keyword search. Local models can miss real matches, so
+  use `/memory search QUERY` if the question matters.
+
+These are different from a daemon refusal or outage. Not configured, busy, timed
+out, non-loopback, over a limit and unavailable each show their own fixed message.
+These are not `no_support` and Pi does not fall back to keyword search. An outage
+is reported as a failed operation. A new `meaning` command, a refusal, an outage or
+`no_support` clears the numbers from the previous result. Cancelling Pi, switching
+session or branch, or changing the read selection, credential or authority while
+the call is in flight discards the excerpt. The meaning request has a 40-second
+client timeout and a 35-second daemon budget. Connection and identity checks,
+ordinary search, startup, and turns keep their usual timeouts.
+
+This operation does not persist query text, note text, or embeddings. It has no
+background indexing. Each call re-embeds the selected notes, so it is slower than keyword
+search. Quality depends on the local models you choose and has not been qualified here: treat
+the result as a convenience for a person to confirm, not a measured guarantee. A match
+is not publication, a grant, or a capture, and it does not change prompts.
 
 ### Replacing a stale note
 

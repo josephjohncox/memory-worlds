@@ -158,6 +158,10 @@ def runtime_environment(config: SetupConfig) -> dict[str, str]:
             environment["MEMORY_WORLDS_CURATION_MODEL"] = config.curation.model
         if config.curation.mode == "ollama":
             environment["MEMORY_WORLDS_CURATION_ORIGIN"] = config.curation.origin
+    if config.semantic is not None:
+        environment["MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL"] = config.semantic.embedding_model
+        environment["MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL"] = config.semantic.verifier_model
+        environment["MEMORY_WORLDS_SEMANTIC_ORIGIN"] = config.semantic.origin
     if config.mode == "hybrid":
         from .setup_provision import _corporate
 

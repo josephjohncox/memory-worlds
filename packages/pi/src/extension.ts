@@ -14,7 +14,7 @@ import { loadConfig, type MemoryConfig } from "./config.js";
 import { ChatSharing } from "./sharing-session.js";
 import { CurationSuggestions } from "./suggestions.js";
 import type { SharingCandidate, SharingDecision, SharingSettings } from "./sharing.js";
-import { cleanTerminal, CONTEXT_TYPE, entryEpisode, expose, EXPOSURE_TYPE, formatSourceOpen, formatSourceRecall, initialState, memoryContext, RECEIPT_TYPE, restoreState, scopeExposure, STATE_TYPE, type MemoryState } from "./state.js";
+import { cleanTerminal, CONTEXT_TYPE, entryEpisode, expose, EXPOSURE_TYPE, formatMeaning, formatSourceOpen, formatSourceRecall, initialState, memoryContext, RECEIPT_TYPE, restoreState, scopeExposure, STATE_TYPE, type MemoryState } from "./state.js";
 
 export interface ExtensionDependencies {
   config?: () => Promise<MemoryConfig>;
@@ -22,7 +22,7 @@ export interface ExtensionDependencies {
   review?: (selected: readonly MemoryProposal[], signal: AbortSignal) => Promise<unknown>;
   classifySharing?: (ctx: ExtensionContext, selected: readonly SharingCandidate[], settings: SharingSettings, signal: AbortSignal) => Promise<SharingDecision[]>;
 }
-const HELP = "/memory status | discover [WORLD] | worlds | read WORLD [SCOPE]|none | target WORLD SCOPE|off | scopes WORLD | world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE | agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation | identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none | import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only] | share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry | capture on|off|TEXT | suggestions | remember ID | search [--history] QUERY | get NUMBER_OR_ID | supersede OLD_ID REPLACEMENT_ID | mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries";
+const HELP = "/memory status | discover [WORLD] | worlds | read WORLD [SCOPE]|none | target WORLD SCOPE|off | scopes WORLD | world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE | agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation | identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none | import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only] | share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry | capture on|off|TEXT | suggestions | remember ID | search [--history] QUERY | meaning QUERY (needs semanticSearch) | get NUMBER_OR_ID | supersede OLD_ID REPLACEMENT_ID | mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries";
 const SOURCE_LIMIT = 5;
 const CAPTURE_INTENT_TYPE = "memory-worlds:capture-intent:v1";
 const PUBLICATION_INTENT_TYPE = "memory-worlds:publication-intent:v1";
@@ -30,7 +30,7 @@ class CommandError extends Error {}
 /** One in-flight remote initialization for one session epoch. */
 interface Attempt { epoch: number; abort: AbortController; waiters: number; settled: boolean; promise: Promise<void> }
 /** Commands that need the service. Unknown words show help without contacting it. */
-const REMOTE_COMMANDS = new Set(["status", "discover", "import", "identities", "identity", "agent", "run", "world-alias", "scope-alias", "worlds", "mounts", "spool", "scopes", "read", "alias", "share", "mount", "target", "capture", "suggestions", "remember", "search", "get", "supersede", "publish", "deliveries"]);
+const REMOTE_COMMANDS = new Set(["status", "discover", "import", "identities", "identity", "agent", "run", "world-alias", "scope-alias", "worlds", "mounts", "spool", "scopes", "read", "alias", "share", "mount", "target", "capture", "suggestions", "remember", "search", "meaning", "get", "supersede", "publish", "deliveries"]);
 /** Sharing subcommands that only read or tighten local policy. */
 const LOCAL_SHARING = new Set(["status", "private", "pending", "dismiss"]);
 function aliasSelection(selected: ScopeSelection | undefined): boolean { return Boolean(selected && (aliasReference(selected.world_id) || aliasReference(selected.scope_id))); }
@@ -421,7 +421,43 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     sameSession(mine); abort.throwIfAborted(); assertSelection();
     return { ...formatSourceOpen(episode, config.retrieval.maxChars), scope: where };
   };
+  /**
+   * Optional manual meaning check over the selected local read scopes: one verified current excerpt, or no_support.
+   * Never a keyword fallback, remote mount, model tool or prompt change. Exposure is recorded before the excerpt is shown.
+   */
+  const meaningCheck = async (ctx: ExtensionContext, query: string, extra?: AbortSignal): Promise<{ text: string; ref?: ResultRef }> => {
+    const abort = signal(ctx, extra);
+    await connect(ctx, abort);
+    abort.throwIfAborted();
+    const mine = epoch, { client, state, config } = ready();
+    if (!config.semanticSearch) throw new CommandError("Meaning search is off in this profile");
+    const scopes = state.readScopes, mounts = state.readMountIds;
+    if (!scopes.length) throw new CommandError("Select a local read scope with /memory read WORLD [SCOPE] before a meaning search");
+    if (scopes.length > 8) throw new CommandError("Meaning search accepts at most 8 selected read scopes; select fewer with /memory read none and /memory read WORLD [SCOPE], or use /memory search");
+    const assertSelection = () => {
+      if (ready().state !== state || state.readScopes !== scopes || state.readMountIds !== mounts) throw new CommandError("Read selection changed; the meaning search was discarded");
+    };
+    const { outcome, identity } = await client.withCredentialSession(async pinned => {
+      const result = await pinned.meaning(scopes, query, abort);
+      abort.throwIfAborted();
+      const pinnedIdentity = await pinned.identity(abort);
+      const live = await client.identity(abort);
+      if (live.credential_id !== pinnedIdentity.credential_id || live.authority_id !== pinnedIdentity.authority_id) throw new CommandError("Memory credential or authority changed; the meaning search was discarded");
+      return { outcome: result, identity: pinnedIdentity };
+    }, abort);
+    sameSession(mine); abort.throwIfAborted(); assertSelection();
+    const hit = outcome.hit;
+    if (hit && hit.authority_id !== identity.authority_id) throw new CommandError("Meaning result authority does not match the live credential; the result was discarded");
+    const { text, shown } = formatMeaning(hit, config.retrieval.maxChars, mounts.length);
+    if (!hit || !shown) return { text };
+    const where = { world_id: hit.world_id, scope_id: hit.scope_id };
+    await markExposure(ctx, [identity.authority_id], [scopeExposure(identity.authority_id, where)], abort, assertSelection);
+    sameSession(mine); abort.throwIfAborted(); assertSelection();
+    return { text, ref: { id: hit.id!, authority: hit.authority_id, ...where, remote: false } };
+  };
   const report = (ctx: ExtensionContext, error: unknown) => {
+    // A daemon answer about meaning search says nothing about the connection, so the footer stays as it was.
+    if (error instanceof MemoryWorldsError && error.code.startsWith("semantic_")) { ctx.ui.notify(error.message, "warning"); return; }
     if (error instanceof MemoryWorldsError && ["source_index_building", "source_recall_busy", "source_recall_timeout"].includes(error.code)) {
       ctx.ui.notify(error.message, error.code === "source_index_building" ? "info" : "warning"); return;
     }
@@ -821,6 +857,22 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           ctx.ui.notify("Capture target cleared; automatic capture is off.", "info"); return;
         }
         if ((command === "suggestions" || command === "remember") && !local().config.curationSuggestions) { ctx.ui.notify("Curation suggestions are off. Set curationSuggestions: true with a loopback service URL and a private writeScope.", "info"); return; }
+        if (command === "meaning") {
+          // Even a refused or empty meaning command clears the previous result numbers.
+          const sequence = ++displaySequence;
+          displayedSearch = undefined;
+          if (!local().config.semanticSearch) { ctx.ui.notify("Meaning search is off. Set semanticSearch: true with a literal 127.0.0.1 or [::1] service URL, and configure the daemon's [semantic] models. Nothing was searched; /memory search is the keyword search.", "info"); return; }
+          const query = argument.trim();
+          if (!query || [...query].length > 1000) throw new CommandError("meaning requires a query of 1 to 1000 characters: /memory meaning QUERY");
+          const found = await meaningCheck(ctx, query, operation);
+          operation.throwIfAborted();
+          if (sequence !== displaySequence) return;
+          if (found.ref) {
+            const { state } = local();
+            displayedSearch = { state, scopes: state.readScopes, mounts: state.readMountIds, refs: [found.ref] };
+          }
+          ctx.ui.notify(found.text, "info"); return;
+        }
         if (command === "sharing" && LOCAL_SHARING.has(argument.trim().split(/\s+/)[0] || "status")) { local(); await chatSharing!.command(argument, ctx); paint(ctx); return; }
         if (command === "spool" && (!argument || argument === "status")) {
           if (!spool) throw new CommandError("Configure an absolute private spoolDirectory first");

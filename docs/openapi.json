@@ -1126,6 +1126,62 @@
         "title": "LifecycleRequest",
         "type": "object"
       },
+      "MeaningRequest": {
+        "additionalProperties": false,
+        "description": "Explicit scopes only. Aliases and keyword fallback are not part of this request.",
+        "properties": {
+          "query": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/ScopeSelection"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "query",
+          "scopes"
+        ],
+        "title": "MeaningRequest",
+        "type": "object"
+      },
+      "MeaningResponse": {
+        "additionalProperties": false,
+        "description": "One exact current span, or no support. Never a nearest suggestion.",
+        "properties": {
+          "hit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceHit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "supported",
+              "no_support"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "MeaningResponse",
+        "type": "object"
+      },
       "MembershipUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -3765,6 +3821,50 @@
           }
         ],
         "summary": "Source Get"
+      }
+    },
+    "/v1/sources/meaning": {
+      "post": {
+        "description": "Optional read-only local meaning check. It is disabled unless both semantic model names are configured. The body selects 1 to 8 explicit scopes and does not accept aliases. A loopback client of a SQLite authority receives either one verified current span or no_support. There is no keyword fallback, remote mount, PostgreSQL read, vector cache, or retained query.",
+        "operationId": "meaning_v1_sources_meaning_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeaningRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeaningResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Find one exact span in selected local short notes"
       }
     },
     "/v1/users": {

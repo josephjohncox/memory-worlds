@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { scopeReferenceSelection, serviceURL, type ScopeSelection } from "./client.js";
+import { literalLoopback, scopeReferenceSelection, serviceURL, type ScopeSelection } from "./client.js";
 import { parseSharingSettings, type SharingSettings } from "./sharing.js";
 
 export interface MemoryConfig {
@@ -9,6 +9,8 @@ export interface MemoryConfig {
   agent?: string; cliPath: string;
   automaticCapture: boolean; readScopes: ScopeSelection[]; writeScope?: ScopeSelection;
   graphAliases: { project?: ScopeSelection; global?: ScopeSelection }; projectCaptured: boolean; correctionHints: boolean; reviewCorrections: boolean; curationSuggestions: boolean; spoolDirectory?: string;
+  /** Opt-in for the manual /memory meaning command. Off by default and never automatic. */
+  semanticSearch: boolean;
   retrieval: { enabled: boolean; mode: "source" | "graph"; limit: number; maxChars: number };
   sharing?: SharingSettings;
 }
@@ -22,7 +24,7 @@ function ids(value: unknown): string[] {
 export function parseConfig(value: unknown, env: NodeJS.ProcessEnv = process.env, home = homedir()): MemoryConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Memory Worlds config");
   const config = value as Record<string, unknown>;
-  const allowed = ["url", "tokenFile", "readMountIds", "automaticCapture", "retrieval", "readScopes", "writeScope", "graphAliases", "projectCaptured", "correctionHints", "reviewCorrections", "curationSuggestions", "spoolDirectory", "sharing", "agent", "cliPath"];
+  const allowed = ["url", "tokenFile", "readMountIds", "automaticCapture", "retrieval", "readScopes", "writeScope", "graphAliases", "projectCaptured", "correctionHints", "reviewCorrections", "curationSuggestions", "semanticSearch", "spoolDirectory", "sharing", "agent", "cliPath"];
   if (Object.keys(config).some(key => !allowed.includes(key))) throw new Error("Unknown Memory Worlds config key; use tokenFile for credentials");
   const rawTokenFile = env.MEMORY_WORLDS_TOKEN_FILE ?? config.tokenFile ?? join(home, ".config/memory-worlds/pi.token");
   if (typeof rawTokenFile !== "string") throw new Error("tokenFile must be an absolute path");
@@ -60,11 +62,14 @@ export function parseConfig(value: unknown, env: NodeJS.ProcessEnv = process.env
   const serviceUrl = serviceURL(url);
   // Review-only suggestions send selected user text to the service's configured classifier: loopback and a private destination only.
   if (config.curationSuggestions === true && (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(serviceUrl).hostname) || !writeScope)) throw new Error("curationSuggestions requires a loopback service URL and a private writeScope");
+  if (config.semanticSearch !== undefined && typeof config.semanticSearch !== "boolean") throw new Error("semanticSearch must be boolean");
+  // Meaning search reads a local SQLite daemon through a literal loopback address only: no names, tunnels to other hosts or mounts.
+  if (config.semanticSearch === true && !literalLoopback(url)) throw new Error("semanticSearch requires a literal loopback service URL (127.0.0.1 or [::1])");
   const spoolDirectory = config.spoolDirectory === undefined ? undefined : typeof config.spoolDirectory === "string" && config.spoolDirectory.startsWith("~/") ? join(home, config.spoolDirectory.slice(2)) : config.spoolDirectory;
   if (spoolDirectory !== undefined && (typeof spoolDirectory !== "string" || !isAbsolute(spoolDirectory))) throw new Error("spoolDirectory must be an absolute private directory");
   return {
     url: serviceUrl, tokenFile, readMountIds, agent, cliPath,
-    readScopes, writeScope, graphAliases, spoolDirectory, reviewCorrections: config.reviewCorrections === true, curationSuggestions: config.curationSuggestions === true, projectCaptured: config.projectCaptured !== false, correctionHints: config.correctionHints !== false,
+    readScopes, writeScope, graphAliases, spoolDirectory, reviewCorrections: config.reviewCorrections === true, curationSuggestions: config.curationSuggestions === true, semanticSearch: config.semanticSearch === true, projectCaptured: config.projectCaptured !== false, correctionHints: config.correctionHints !== false,
     automaticCapture: Boolean(writeScope && config.automaticCapture === true),
     sharing: parseSharingSettings(config.sharing),
     retrieval: { enabled: retrieval.enabled === true, mode: mode as "source" | "graph", limit: Number(limit), maxChars: Number(maxChars) },

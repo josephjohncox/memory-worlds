@@ -38,6 +38,11 @@ export interface SearchResult {
   results: SearchHit[]; failures: { mount_id: string; error: string }[]; complete: boolean;
   sourceState?: SourceSearchState; buildingScopes?: ScopeSelection[];
 }
+/**
+ * One verified current span, or no support. A supported hit is a SourceHit: a snippet of at most 320 characters from one
+ * current note plus its provenance. There is no nearest suggestion and no keyword fallback.
+ */
+export type MeaningResult = { state: "supported"; hit: SearchHit } | { state: "no_support"; hit: null };
 export interface Delivery {
   id: string; state: "pending" | "delivered" | "blocked";
   destination_mount_id: string; destination_authority_id: string; world_id: string; source_id: string;
@@ -148,6 +153,31 @@ const recallErrors: ReadonlyMap<string, string> = new Map([
   ["source_recall_busy", "Source recall is busy. Try again later."],
   ["source_recall_timeout", "Source recall exceeded the server time budget. Narrow the search and try again."],
 ]);
+function meaningScopes(selections: readonly ScopeSelection[], query: unknown): ScopeSelection[] {
+  if (!Array.isArray(selections) || !selections.length || selections.length > 8) throw new Error("Meaning search requires 1 to 8 explicit scopes");
+  if (typeof query !== "string" || !query.trim() || [...query].length > 1000 || /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(query)) throw new Error("Meaning query must be 1 to 1000 characters, nonblank, without control or bidirectional override characters");
+  const scopes = selections.map(item => scopeSelection(item));
+  if (new Set(scopes.map(scopeKey)).size !== scopes.length) throw new Error("Meaning scopes must be distinct");
+  return scopes;
+}
+const MEANING_PATH = "/v1/sources/meaning";
+/** The daemon bounds a meaning request at 35 seconds. This explicit action alone waits that long. */
+const MEANING_TIMEOUT_MS = 40_000;
+/** Fixed local text for the daemon's meaning codes, each pinned to its status. Upstream text is never shown. */
+const semanticErrors: ReadonlyMap<string, { status: number; message: string }> = new Map([
+  ["semantic_not_configured", { status: 503, message: "Local meaning search is not configured on the daemon. Nothing was searched; /memory search is the keyword search." }],
+  ["semantic_busy", { status: 503, message: "Local meaning search is already running. Nothing was searched; try again shortly." }],
+  ["semantic_timeout", { status: 503, message: "Local meaning search timed out. This is not a no-support answer; select fewer scopes or use /memory search." }],
+  ["semantic_unavailable", { status: 503, message: "Local meaning search is unavailable (models unreachable or the evidence changed). This is not a no-support answer; nothing was searched by keyword." }],
+  ["semantic_nonlocal", { status: 403, message: "Local meaning search accepts only a loopback client of a local SQLite authority." }],
+  ["semantic_over_limit", { status: 400, message: "The selected scopes exceed the meaning limits: 64 current notes, 2400 characters each and 32000 in total. Select fewer scopes or use /memory search." }],
+]);
+/** True only for a literal loopback address, never a resolvable name such as localhost. */
+export function literalLoopback(value: string): boolean {
+  // Check the original authority too: WHATWG normalizes 127.1 and integer IPv4 hosts.
+  return /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:\/|$)/i.test(value)
+    && ["127.0.0.1", "[::1]"].includes(new URL(value).hostname);
+}
 function sourceSearchState(value: unknown): SourceSearchState {
   if (value === "matched" || value === "no_terms" || value === "no_match" || value === "partial" || value === "unavailable") return value;
   throw new Error("Invalid source search state");
@@ -156,7 +186,7 @@ function sourceSearchState(value: unknown): SourceSearchState {
 export class MemoryWorldsError extends Error {
   constructor(readonly status: number, readonly code: string) {
     // Error text comes from a fixed local allowlist, never upstream data.
-    super(recallErrors.get(code) ?? `Memory Worlds request failed (${status}, ${code})`);
+    super(recallErrors.get(code) ?? semanticErrors.get(code)?.message ?? `Memory Worlds request failed (${status}, ${code})`);
     this.name = "MemoryWorldsError";
   }
 }
@@ -180,6 +210,33 @@ export async function readTokenFile(path: string): Promise<string> {
   return token;
 }
 
+/** An allowlisted daemon code from a bounded error body; anything else is a generic HTTP failure. */
+async function semanticErrorCode(response: Response, abort: AbortSignal): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  let size = 0;
+  const chunks: Uint8Array[] = [];
+  try {
+    while (size <= 8192) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength; chunks.push(value);
+    }
+    if (size > 8192) return null;
+    const code = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { error?: unknown } | null)?.error;
+    return typeof code === "string" && semanticErrors.get(code)?.status === response.status ? code : null;
+  } catch { abort.throwIfAborted(); return null; }
+  finally { await reader.cancel().catch(() => undefined); }
+}
+async function failure(path: string, response: Response, abort: AbortSignal): Promise<MemoryWorldsError> {
+  if (path === MEANING_PATH) {
+    const semantic = await semanticErrorCode(response, abort);
+    if (semantic) return new MemoryWorldsError(response.status, semantic);
+  } else await response.body?.cancel();
+  const recallCode = response.status === 503 && (path === "/v1/search" || path === "/v1/sources/get")
+    ? response.headers.get("X-Memory-Worlds-Recall") : null;
+  return new MemoryWorldsError(response.status, recallCode && recallErrors.has(recallCode) ? recallCode : `http_${response.status}`);
+}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Memory Worlds response");
   return value as Record<string, unknown>;
@@ -233,11 +290,11 @@ function metadata<T extends object>(value: T, keys: readonly (keyof T)[]): T {
 export class MemoryWorldsClient {
   readonly url: string;
   constructor(
-    url: string,
+    private readonly originalUrl: string,
     private readonly token: () => Promise<string>,
     private readonly transport: typeof fetch = fetch,
     readonly timeoutMs = 5000,
-  ) { this.url = serviceURL(url); }
+  ) { this.url = serviceURL(originalUrl); }
 
   private async request(path: string, body?: unknown, signal?: AbortSignal, method?: "DELETE" | "PUT" | "PATCH", timeoutMs = this.timeoutMs): Promise<unknown> {
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -250,12 +307,7 @@ export class MemoryWorldsClient {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      const recallCode = response.status === 503 && (path === "/v1/search" || path === "/v1/sources/get")
-        ? response.headers.get("X-Memory-Worlds-Recall") : null;
-      throw new MemoryWorldsError(response.status, recallCode && recallErrors.has(recallCode) ? recallCode : `http_${response.status}`);
-    }
+    if (!response.ok) throw await failure(path, response, combined);
     if (response.status === 204) return undefined;
     const reader = response.body?.getReader();
     if (!reader) throw new Error("Empty Memory Worlds response");
@@ -277,7 +329,7 @@ export class MemoryWorldsClient {
   async withCredentialSession<T>(work: (client: MemoryWorldsClient) => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
     let snapshot: string | undefined = await this.token();
-    const pinned = new MemoryWorldsClient(this.url, async () => {
+    const pinned = new MemoryWorldsClient(this.originalUrl, async () => {
       if (!snapshot) throw new Error("Credential session has ended");
       return snapshot;
     }, this.transport, this.timeoutMs);
@@ -412,6 +464,32 @@ export class MemoryWorldsClient {
       signal?.throwIfAborted();
       return { results: [], failures: [{ mount_id: "router", error: "unavailable" }], complete: false, ...(mode === "source" && { sourceState: "unavailable" }) };
     }
+  }
+  /**
+   * Optional read-only meaning check over 1 to 8 explicit canonical scopes of a literal loopback daemon. The reply is one
+   * verified current span or no_support, validated against the selection. Never a keyword fallback or a nearest note.
+   */
+  async meaning(selections: readonly ScopeSelection[], query: string, signal?: AbortSignal): Promise<MeaningResult> {
+    if (!literalLoopback(this.originalUrl)) throw new Error("Meaning search requires a literal loopback Memory Worlds URL (127.0.0.1 or [::1])");
+    const scopes = meaningScopes(selections, query), allowed = new Set(scopes.map(scopeKey));
+    const response = object(await this.request(MEANING_PATH, { query, scopes }, signal, undefined, MEANING_TIMEOUT_MS));
+    if (Object.keys(response).sort().join() !== "hit,state") throw new Error("Invalid meaning response");
+    if (response.state === "no_support") {
+      if (response.hit !== null) throw new Error("Inconsistent meaning response");
+      return { state: "no_support", hit: null };
+    }
+    if (response.state !== "supported" || response.hit === null) throw new Error("Inconsistent meaning response");
+    const hit = object(response.hit);
+    sourceHit(hit);
+    if (hit.superseded_by !== null) throw new Error("A meaning hit must be a current source");
+    const quote = string(hit.snippet);
+    if (!/[\p{L}\p{N}]/u.test(quote) || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(quote.replace(/[\t\n]/g, ""))) {
+      throw new Error("A meaning hit must have a readable supporting excerpt");
+    }
+    const selected = scopeSelection(hit);
+    if (!allowed.has(scopeKey(selected))) throw new Error("Meaning returned an unselected scope");
+    // SAFETY: the exact SourceHit key set, bounded fields, null replacement link and selected scope were checked above.
+    return { state: "supported", hit: { ...hit, ...selected } as unknown as SearchHit };
   }
   async scopes(worldId: string, signal?: AbortSignal): Promise<Scope[]> {
     return array(await this.request(`/v1/worlds/${encodeURIComponent(worldId)}/scopes`, undefined, signal)).map(scope);

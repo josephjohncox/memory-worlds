@@ -164,6 +164,14 @@ apply the configuration, then start it again and reopen Pi. Setup retains the
 source journal and credentials. See the [setup reference](reference/setup.md#suggestion-review)
 and [Pi rules](reference/pi.md#review-only-curation-suggestions).
 
+## Optional local meaning for short notes
+
+Leave this off unless you want one explicit read against a small set of current
+notes on the local SQLite daemon. It does not run at startup, index in the
+background, or replace keyword search. Add `[semantic]` with both a local
+embedding model and a local verifier model, then restart the daemon. See
+[local short-note meaning](reference/setup.md#local-short-note-meaning).
+
 ## Add corporate shared memory
 
 Choose hybrid mode before first apply, or start from the

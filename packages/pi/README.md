@@ -110,6 +110,15 @@ nothing is searched or injected at startup or on ordinary prompts. Use
 `/graph search QUERY` to follow relationships in Graphiti. Remote mount snippets are
 labeled remote and are not opened locally.
 
+Optional and off by default: `/memory meaning QUERY` is a manual check of up to
+eight selected local scopes of short notes for one supporting excerpt, or `no_support`.
+It needs `"semanticSearch": true` in the Pi profile, a literal `127.0.0.1` or `[::1]`
+service URL, and the daemon's own `[semantic]` local models, which you install
+yourself. With the profile off, Pi makes no request. It is not keyword search
+and never falls back to it; at most 64 notes and 32,000 characters are
+considered, so select fewer scopes if it refuses. `/memory get 1` opens the original.
+See the [Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#optional-local-meaning-check).
+
 `/memory` opens the interactive selector. The bottom status bar shows connectivity,
 capture policy, exposure warnings and sharing mode. Use `/memory status` for
 scopes, the write target and pending deliveries. Evidence messages retain

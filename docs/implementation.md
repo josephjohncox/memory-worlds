@@ -18,6 +18,7 @@ changing, then follow its current-contract tests.
 | Authority recovery and lifecycle | [recovery.py](../src/memory_worlds/recovery.py), [recovery_archive.py](../src/memory_worlds/recovery_archive.py), [lifecycle.py](../src/memory_worlds/lifecycle.py) | [Recovery](recovery.md), [lifecycle](lifecycle.md) |
 | Local configuration, provisioning and runtime | `src/memory_worlds/setup_*.py`, [bootstrap.py](../scripts/bootstrap.py) | `tests/test_setup_*.py`, [guided setup](setup.md) |
 | Suggestion review | [curation.py](../src/memory_worlds/curation.py) | `tests/test_curation.py`, [suggestion review](reference/setup.md#suggestion-review) |
+| Local short-note meaning | [semantic.py](../src/memory_worlds/semantic.py) | `tests/test_semantic.py`, [short-note meaning](reference/setup.md#local-short-note-meaning) |
 | Python, CLI and MCP clients | [client.py](../src/memory_worlds/client.py), [cli.py](../src/memory_worlds/cli.py), [mcp.py](../src/memory_worlds/mcp.py) | [Agent clients](agents.md) |
 | Native Pi | [packages/pi/src](../packages/pi/src/) | `packages/pi/test`, [Pi package](../packages/pi/README.md) |
 | Containers and Kubernetes | [deploy](../deploy/), [tasks](../tasks/) | [Deployments](deployments.md), [qualification](qualification.md) |

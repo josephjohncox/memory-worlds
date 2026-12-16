@@ -1100,3 +1100,32 @@ def test_curation_runtime_environment_is_explicit_and_does_not_inherit_graph_cre
     assert "synthetic-graph-key" not in environment.values()
     assert "ambient-model" not in environment.values()
     assert "10.1.2.3" not in json.dumps(environment)
+
+
+def test_semantic_runtime_environment_is_opt_in_and_does_not_reuse_provider_credentials(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_API_KEY", "synthetic-graph-key")
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_MODEL", "ambient-extractor")
+    monkeypatch.setenv("MEMORY_WORLDS_EMBEDDING_MODEL", "ambient-embedder")
+    monkeypatch.setenv("MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL", "ambient-semantic")
+    plain, _ = provisioned(tmp_path / "plain")
+    ordinary = runtime.runtime_environment(plain)
+    assert "MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL" not in ordinary
+    assert "MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL" not in ordinary
+    assert "MEMORY_WORLDS_SEMANTIC_ORIGIN" not in ordinary
+    configured, _ = provisioned(
+        tmp_path / "semantic",
+        semantic={
+            "embedding_model": "fixture-embed",
+            "verifier_model": "fixture-verify",
+        },
+    )
+    environment = runtime.runtime_environment(configured)
+    assert environment["MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL"] == "fixture-embed"
+    assert environment["MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL"] == "fixture-verify"
+    assert environment["MEMORY_WORLDS_SEMANTIC_ORIGIN"] == "http://127.0.0.1:11434"
+    assert "synthetic-graph-key" not in environment.values()
+    assert "ambient-extractor" not in environment.values()
+    assert "ambient-embedder" not in environment.values()
+    assert "ambient-semantic" not in environment.values()

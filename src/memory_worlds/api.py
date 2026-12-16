@@ -46,6 +46,8 @@ from .models import (
     EpisodeInput,
     GraphSearchResponse,
     ImportBatch,
+    MeaningRequest,
+    MeaningResponse,
     MembershipUpdate,
     Principal,
     Publication,
@@ -68,6 +70,7 @@ from .mounts import MountConfig, MountView
 from .operations import BackupRequest, BackupService
 from .outbox import Delivery, RoutedPublication, RouterSearch
 from .router import WorldRouter
+from .semantic import SemanticDisconnected, SemanticSearch
 from .source_index import source_search_response
 from .store import MemoryStore
 
@@ -89,9 +92,11 @@ def create_app(
     store=None,
     backups=None,
     curation: CurationService | None = None,
+    semantic: SemanticSearch | None = None,
 ) -> FastAPI:
     store = store or MemoryStore.from_env(data_dir)
     curation = CurationService.from_env() if curation is None else curation
+    semantic = SemanticSearch.from_env() if semantic is None else semantic
     identities = IdentityRegistry(store)
     lifecycle, retention = EpisodeLifecycle(store), RetentionEngine(store)
     backups = backups or BackupService.from_env(store)
@@ -517,6 +522,34 @@ def create_app(
     @app.post("/v1/sources/get", response_model=SourceOpen)
     def source_get(body: SourceGetRequest, user: Principal = authenticated):
         return store.get_source(user, body.id, body.scopes)
+
+    @app.post(
+        "/v1/sources/meaning",
+        response_model=MeaningResponse,
+        summary="Find one exact span in selected local short notes",
+        description=(
+            "Optional read-only local meaning check. It is disabled unless both "
+            "semantic model names are configured. The body selects 1 to 8 explicit "
+            "scopes and does not accept aliases. A loopback client of a SQLite "
+            "authority receives either one verified current span or no_support. "
+            "There is no keyword fallback, remote mount, PostgreSQL read, vector "
+            "cache, or retained query."
+        ),
+    )
+    async def meaning(body: MeaningRequest, request: Request, user: Principal = authenticated):
+        peer = request.client.host if request.client is not None else None
+
+        async def wait_for_disconnect() -> None:
+            # FastAPI has parsed the body. No other consumer is reading receive.
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+
+        try:
+            return await semantic.answer(
+                store, user, body, peer=peer, wait_for_disconnect=wait_for_disconnect
+            )
+        except SemanticDisconnected:
+            return Response(status_code=499)
 
     @app.get("/v1/mounts", response_model=list[MountView])
     def mounts(user: Principal = authenticated):

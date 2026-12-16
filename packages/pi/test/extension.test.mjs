@@ -1276,6 +1276,202 @@ test("/memory supersede is a user-only link in the approved private target that 
   await f.run("agent_end");
 });
 
+const supportedHit = (overrides = {}) => sourceHit({ snippet: "use ceramic bearings", ...overrides });
+const fullNote = "Bearing fixture: use ceramic bearings. The steel bearings failed the heat test.";
+const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+const manyScopes = count => Array.from({ length: count }, (_, index) => ({ world_id: "private", scope_id: `00000000-0000-4000-8000-00000000020${index}` }));
+
+test("meaning is off by default: the profile is checked before any token read, connection or request", async () => {
+  const requests = []; let tokens = 0;
+  const real = new MemoryWorldsClient("http://127.0.0.1:8787", async () => { tokens++; return "synthetic"; }, async url => { requests.push(url); throw new Error("no network"); });
+  for (const overrides of [{}, { semanticSearch: false }]) {
+    const f = fixture(overrides, { client: () => real });
+    await f.run("session_start", { reason: "startup" });
+    for (const text of ["meaning ceramic bearing", "meaning"]) {
+      await f.command(text);
+      assert.equal(f.notices.at(-1).type, "info"); assert.match(f.notices.at(-1).text, /Meaning search is off/);
+    }
+    await f.run("before_agent_start", { messageType: "user", prompt: "which bearings survive heat?", systemPrompt: "Base" });
+    assert(![...f.tools.keys()].some(name => /meaning|semantic/.test(name)), "the model gets no meaning tool");
+  }
+  assert.equal(tokens, 0); assert.deepEqual(requests, []);
+  assert.equal(parseConfig({}, {}).semanticSearch, false);
+  assert.equal(parseConfig({ semanticSearch: true, url: "http://[::1]:8787" }, {}).semanticSearch, true);
+  assert.throws(() => parseConfig({ semanticSearch: "yes" }, {}), /semanticSearch must be boolean/);
+  for (const url of ["http://localhost:8787", "https://memory.example.org", "https://127.0.0.2:8787", "http://127.1:8787"]) assert.throws(() => parseConfig({ semanticSearch: true, url }, {}), /literal loopback/, url);
+  assert.throws(() => parseConfig({ semanticSearch: true }, { MEMORY_WORLDS_URL: "http://localhost:8787" }), /literal loopback/);
+});
+
+test("/memory meaning shows one sourced excerpt, links result 1 to the exact original and clears stale numbers", async () => {
+  const f = fixture({ semanticSearch: true }); await f.run("session_start", { reason: "startup" });
+  const sent = []; let answer = { state: "supported", hit: supportedHit() };
+  f.client.meaning = async (scopes, query, abort) => { sent.push({ scopes, query, cancellable: abort instanceof AbortSignal }); if (answer instanceof Error) throw answer; return answer; };
+  f.client.getSource = async () => episode({ content: fullNote });
+  await f.command("meaning   which bearings survive heat? ");
+  assert.deepEqual(sent, [{ scopes: [selected], query: "which bearings survive heat?", cancellable: true }]);
+  const shown = f.notices.at(-1);
+  assert.equal(shown.type, "info");
+  assert.match(shown.text, new RegExp(`^Meaning match .*Supporting excerpt only.*\\n1\\. ${episodeId} .*Private/Notes\\n   scope private/${privateScope}\\n   "use ceramic bearings"$`, "s"));
+  assert(!shown.text.includes("steel"), "only the supporting excerpt is displayed");
+  assert.equal(exposures(f).length, 1, "exposure is recorded with the displayed excerpt");
+  assert(!f.calls.includes("searchScopes") && !f.calls.includes("searchMounts"), "no keyword search");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, new RegExp(`^Source ${episodeId} `));
+  assert(f.notices.at(-1).text.includes(supportedHit().snippet), "the opened original contains the displayed excerpt");
+  assert(f.notices.at(-1).text.endsWith(fullNote));
+  // No support clears the previous numbers and is never a nearest suggestion.
+  answer = { state: "no_support", hit: null };
+  const before = exposures(f).length;
+  await f.command("meaning an unrelated question");
+  assert.match(f.notices.at(-1).text, /no_support.*not a keyword search.*no nearest note/s);
+  assert.doesNotMatch(f.notices.at(-1).text, /\n1\. /);
+  assert.equal(exposures(f).length, before, "no excerpt, no exposure");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  // A failure or a changed selection also leaves no stale number.
+  answer = { state: "supported", hit: supportedHit() };
+  await f.command("meaning again");
+  const beforeRefusal = f.widgets.get("memory-worlds");
+  answer = new MemoryWorldsError(503, "semantic_unavailable");
+  await f.command("meaning again");
+  assert.equal(f.notices.at(-1).type, "warning");
+  assert.match(f.notices.at(-1).text, /not a no-support answer.*nothing was searched by keyword/);
+  assert.equal(f.widgets.get("memory-worlds"), beforeRefusal, "a daemon answer does not change the connection status");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  answer = { state: "supported", hit: supportedHit() };
+  await f.command("meaning again");
+  await f.command("read none");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  // Each daemon condition keeps its own text, none of which reads as no_support.
+  await f.command(`read ${selected.world_id} ${selected.scope_id}`);
+  const texts = new Set();
+  for (const code of ["semantic_not_configured", "semantic_busy", "semantic_timeout", "semantic_unavailable", "semantic_nonlocal", "semantic_over_limit"]) {
+    answer = new MemoryWorldsError(code === "semantic_nonlocal" ? 403 : code === "semantic_over_limit" ? 400 : 503, code);
+    await f.command("meaning again");
+    assert.equal(f.notices.at(-1).type, "warning"); assert.doesNotMatch(f.notices.at(-1).text, /No supporting note/);
+    texts.add(f.notices.at(-1).text);
+  }
+  assert.equal(texts.size, 6);
+  for (const bad of ["", "x".repeat(1001)]) { await f.command(`meaning ${bad}`); assert.equal(f.notices.at(-1).type, "error"); assert.match(f.notices.at(-1).text, /1 to 1000 characters/); }
+  assert.equal(sent.length, 11, "invalid queries never reach the daemon");
+  answer = { state: "supported", hit: supportedHit() };
+  await f.command("meaning again");
+  await f.command("meaning");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/, "an empty meaning query clears previous numbers");
+});
+
+test("meaning preserves verbatim whitespace, reports skipped mounts and never numbers a hidden excerpt", async () => {
+  const f = fixture({ semanticSearch: true, readMountIds: ["team"], retrieval: { maxChars: 400 } });
+  await f.run("session_start", { reason: "startup" });
+  const snippet = "use ceramic  bearings\nwhen hot";
+  f.client.meaning = async () => ({ state: "supported", hit: supportedHit({ snippet }) });
+  await f.command("meaning bearings");
+  assert(f.notices.at(-1).text.includes(`"${snippet}"`));
+  assert.match(f.notices.at(-1).text, /1 selected remote mount\(s\) were not searched/);
+  const before = exposures(f).length;
+  f.client.meaning = async () => ({ state: "supported", hit: supportedHit({ snippet: "a".repeat(320) }) });
+  await f.command("meaning bearings");
+  assert.match(f.notices.at(-1).text, /does not fit/);
+  assert.equal(exposures(f).length, before);
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+});
+
+test("an explicit meaning call needs one to eight selected scopes and never truncates the selection", async () => {
+  for (const [count, message] of [[0, /Select a local read scope/], [9, /at most 8 selected read scopes/]]) {
+    const f = fixture({ semanticSearch: true, readScopes: manyScopes(count) }); await f.run("session_start", { reason: "startup" });
+    f.client.meaning = async () => assert.fail("must not be called");
+    f.client.searchScopes = async () => assert.fail("no keyword fallback");
+    await f.command("meaning bearings");
+    assert.equal(f.notices.at(-1).type, "error"); assert.match(f.notices.at(-1).text, message);
+  }
+  const eight = fixture({ semanticSearch: true, readScopes: manyScopes(8) }); await eight.run("session_start", { reason: "startup" });
+  let sent;
+  eight.client.meaning = async scopes => { sent = scopes; return { state: "no_support", hit: null }; };
+  await eight.command("meaning bearings");
+  assert.equal(sent.length, 8);
+});
+
+test("an explicit meaning call discards its excerpt on cancellation, session or selection change, denial or a foreign authority", async () => {
+  for (const kind of ["cancel", "session", "selection", "authority", "denied"]) {
+    const f = fixture({ semanticSearch: true }); await f.run("session_start", { reason: "startup" }); await f.connect();
+    const gate = deferred(), abort = new AbortController(); let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    f.client.meaning = async () => { entered(); await gate.promise; if (kind === "denied") throw new MemoryWorldsError(404, "http_404"); return { state: "supported", hit: supportedHit(kind === "authority" ? { authority_id: "b" } : {}) }; };
+    const before = exposures(f).length;
+    const pending = commandWith(f, "meaning bearings", abort.signal);
+    await started;
+    if (kind === "cancel") abort.abort();
+    else if (kind === "session") await f.run("session_tree");
+    else if (kind === "selection") await f.command("read none");
+    gate.resolve(); await pending; await settle();
+    assert(!f.notices.some(notice => /ceramic bearings/.test(notice.text)), kind);
+    assert.equal(exposures(f).length, before, kind);
+    f.client.getSource = async () => assert.fail("stale numbers must not open anything");
+    await f.command("get 1");
+    assert.match(f.notices.at(-1).text, /Run \/memory search first/, kind);
+  }
+  // A newer explicit search supersedes an older meaning call that is still in flight.
+  const f = fixture({ semanticSearch: true }); await f.run("session_start", { reason: "startup" }); await f.connect();
+  const gate = deferred(); let entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  f.client.meaning = async () => { entered(); await gate.promise; return { state: "supported", hit: supportedHit() }; };
+  const pending = f.command("meaning bearings");
+  await started;
+  await f.command("search bearing");
+  gate.resolve(); await pending; await settle();
+  assert(!f.notices.some(notice => /ceramic bearings/.test(notice.text)));
+  f.client.getSource = async () => episode({ content: fullNote });
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, new RegExp(`^Source ${episodeId} `), "the newer search keeps its own numbers");
+});
+
+test("with a real client a synthetic outage or daemon refusal leaves no excerpt, no stale number and no keyword request", async () => {
+  const requests = []; let mode = "supported";
+  const authority_id = "a".repeat(32);
+  const transport = async (url, options) => {
+    const path = new URL(url).pathname; requests.push(path);
+    if (path === "/v1/me") return json({ credential_id: "fixture", user_id: "alice", agent_id: "editor", authority_id, worlds: [] });
+    if (path === "/v1/contexts") return json({ ...JSON.parse(options.body), id: randomUUID(), invocation_id: randomUUID(), credential_id: "fixture" });
+    if (path === "/v1/sources/get") return json(episode({ content: fullNote, authority_id, superseded_by: null }));
+    if (path !== "/v1/sources/meaning") throw new Error(`unexpected request ${path}`);
+    if (mode === "outage") throw new TypeError("fetch failed: connect ECONNREFUSED 127.0.0.1:8787 SYNTHETIC-SECRET");
+    if (mode === "unavailable") return json({ error: "semantic_unavailable", detail: "SYNTHETIC upstream model detail" }, 503);
+    return json(mode === "supported" ? { state: "supported", hit: supportedHit({ authority_id }) } : { state: "no_support", hit: null });
+  };
+  const real = new MemoryWorldsClient("http://127.0.0.1:8787", async () => "synthetic-token", transport);
+  const f = fixture({ semanticSearch: true }, { client: () => real }); await f.run("session_start", { reason: "startup" });
+  assert.deepEqual(requests, [], "session start never connects");
+  await f.command("meaning which bearings?");
+  assert.match(f.notices.at(-1).text, /^Meaning match /);
+  await f.command("get 1");
+  assert(f.notices.at(-1).text.includes("use ceramic bearings") && f.notices.at(-1).text.endsWith(fullNote), "result 1 opens the exact original");
+  mode = "no_support";
+  await f.command("meaning which bearings?");
+  assert.match(f.notices.at(-1).text, /no_support/);
+  mode = "supported"; await f.command("meaning which bearings?");
+  mode = "outage";
+  await f.command("meaning which bearings?");
+  assert.equal(f.notices.at(-1).type, "error");
+  assert.match(f.notices.at(-1).text, /operation failed/);
+  assert(!/SYNTHETIC|ECONNREFUSED/.test(f.notices.at(-1).text), "transport diagnostics are not echoed");
+  assert.doesNotMatch(f.notices.at(-1).text, /No supporting note|no_support/, "an outage is not a no-support answer");
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  mode = "supported"; await f.command("meaning which bearings?");
+  mode = "unavailable";
+  await f.command("meaning which bearings?");
+  assert.equal(f.notices.at(-1).type, "warning");
+  assert(!/SYNTHETIC/.test(f.notices.at(-1).text));
+  assert.match(f.notices.at(-1).text, /unavailable.*not a no-support answer/);
+  await f.command("get 1");
+  assert.match(f.notices.at(-1).text, /Run \/memory search first/);
+  assert(!requests.some(path => /search/.test(path)), "no keyword fallback request was ever made");
+});
+
 test("/memory supersede needs the approved private write target and never the world or a shared scope", async () => {
   const f = fixture(); await f.run("session_start", { reason: "startup" });
   f.client.supersedeSource = async () => assert.fail("must not be called");

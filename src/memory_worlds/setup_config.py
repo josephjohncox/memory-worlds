@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .curation import CurationSettings
 from .errors import MemoryError
+from .semantic import SemanticSettings
 from .setup_files import check_path, private_read, write_private
 
 
@@ -146,6 +147,7 @@ class SetupConfig(BaseModel):
     mcp_profiles: bool = Field(default=False, strict=True)
     corporate: CorporateSettings | None = None
     curation: CurationSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    semantic: SemanticSettings | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def paths_and_mode(self):

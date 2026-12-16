@@ -23,6 +23,7 @@ from memory_worlds.curation import CurationService, CurationSettings, classify_r
 from memory_worlds.models import CreateToken, Role, CreateScope, ScopeKind, UpdateAlias
 from uuid import uuid4
 from memory_worlds.mounts import MountConfig
+from memory_worlds.semantic import SemanticSearch, SemanticSettings
 from memory_worlds.store import MemoryStore
 folder = Path(sys.argv[1])
 store = MemoryStore(folder / "data")
@@ -42,10 +43,37 @@ async def paused_curation(candidates, agent_alias, project_alias):
         await asyncio.sleep(0.01)
     proposals = classify_rules(candidates, agent_alias=agent_alias, project_alias=project_alias)
     return json.dumps({"proposals": [item.model_dump() for item in proposals]}).encode()
-app = create_app(folder / "data", mount_config=MountConfig(), curation=CurationService(CurationSettings(mode="rules"), provider=paused_curation))
 sock = socket.socket()
 sock.bind(("127.0.0.1", 0))
 sock.listen(128)
+local_model_server = f"http://127.0.0.1:{sock.getsockname()[1]}"
+semantic = SemanticSearch(SemanticSettings(embedding_model="fixture-embed", verifier_model="fixture-verify", origin=local_model_server))
+app = create_app(folder / "data", mount_config=MountConfig(), curation=CurationService(CurationSettings(mode="rules"), provider=paused_curation), semantic=semantic)
+
+# Synthetic Ollama wire contract. No model or personal service is contacted.
+@app.get("/api/tags")
+def tags():
+    (folder / "meaning-started").touch()
+    return {"models": [{"name": "fixture-embed"}, {"name": "fixture-verify"}]}
+
+@app.post("/api/embed")
+def embed(body: dict):
+    assert body["model"] == "fixture-embed" and body["truncate"] is False
+    assert len(body["input"]) <= 8
+    return {"embeddings": [[1, 0] for _ in body["input"]]}
+
+@app.post("/api/chat")
+def verify(body: dict):
+    assert body["model"] == "fixture-verify" and body["stream"] is False
+    evidence = json.loads(body["messages"][-1]["content"])
+    assert len(evidence["notes"]) <= 3
+    result = {"source_id": "none", "quote": ""}
+    if evidence["query"] == "Which evidence concerns a rotating shaft?":
+        for note in evidence["notes"]:
+            if note["text"] == "real-service-bearing-evidence":
+                result = {"source_id": note["source_id"], "quote": "bearing-evidence"}
+    return {"message": {"content": json.dumps(result)}}
+
 print(json.dumps({"port": sock.getsockname()[1], "world": world.model_dump(mode="json"), "scope": agent_scope.model_dump(mode="json"), "shared_scope_id": str(shared_scope.id), "run_scope_id": str(run_scope.id)}), flush=True)
 uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False)).run(sockets=[sock])
 `;
@@ -91,7 +119,7 @@ try {
   assert.deepEqual(await client.discover({ world: "@personal" }), discovered);
   const namedAgent = await client.createIdentity("agent", { name: "Synthetic Pi specialist", alias: "specialist" });
   const aliased = { world_id: "@personal", scope_id: "@notes" };
-  await writeFile(configPath, JSON.stringify({ url, tokenFile: tokenPath, agent: "@specialist", cliPath: join(dirname(python), "memory-worlds"), writeScope: aliased, readScopes: [aliased], projectCaptured: false, curationSuggestions: true, graphAliases: { project: aliased, global: { world_id: metadata.world.id, scope_id: metadata.shared_scope_id } }, spoolDirectory: join(dir, "private-spool") }));
+  await writeFile(configPath, JSON.stringify({ url, tokenFile: tokenPath, agent: "@specialist", cliPath: join(dirname(python), "memory-worlds"), writeScope: aliased, readScopes: [aliased], projectCaptured: false, curationSuggestions: true, semanticSearch: true, graphAliases: { project: aliased, global: { world_id: metadata.world.id, scope_id: metadata.shared_scope_id } }, spoolDirectory: join(dir, "private-spool") }));
   await mkdir(join(dir, "agent"));
   const providerPath = join(dir, "stub-provider.mjs");
   await writeFile(join(dir, "agent/auth.json"), JSON.stringify({ "service-stub": { type: "api_key", key: "service-fixture" } }), { mode: 0o600 });
@@ -187,6 +215,17 @@ export default function(pi) {
   assert.equal(search.results[0].scope_id, selected.scope_id);
   assert.equal("content" in search.results[0], false);
   assert.equal("metadata" in search.results[0], false);
+  await assert.rejects(access(join(dir, "meaning-started")), { code: "ENOENT" }, "startup, ordinary turns and keyword commands never call meaning models");
+  const lastNotice = () => messages.filter(message => message.type === "extension_ui_request" && message.method === "notify").at(-1)?.message;
+  assert.equal((await command({ type: "prompt", message: "/memory meaning Which evidence concerns a rotating shaft?" })).success, true);
+  assert(lastNotice().includes(search.results[0].id) && lastNotice().endsWith('"bearing-evidence"'));
+  assert(!lastNotice().includes(bearingNote), "only the exact supporting span was shown");
+  assert.equal((await command({ type: "prompt", message: "/memory get 1" })).success, true);
+  assert(lastNotice().startsWith(`Source ${search.results[0].id}`) && lastNotice().endsWith(bearingNote));
+  assert.equal((await command({ type: "prompt", message: "/memory meaning How do I tune a piano?" })).success, true);
+  assert.match(lastNotice(), /no_support/);
+  assert.equal((await command({ type: "prompt", message: "/memory get 1" })).success, true);
+  assert.match(lastNotice(), /Run \/memory search first/);
   for (const text of ["/graph add selected-graphiti-evidence", "/graph episodes"]) {
     assert.equal((await command({ type: "prompt", message: text })).success, true);
   }

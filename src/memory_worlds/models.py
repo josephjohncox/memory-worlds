@@ -1,3 +1,4 @@
+import unicodedata
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -182,6 +183,58 @@ class SourceSearchResponse(Model):
     results: list[SourceHit]
     worlds: list["World"]
     building_scopes: list["ScopeSelection"] = Field(default_factory=list, max_length=50)
+
+
+class MeaningRequest(Model):
+    """Explicit scopes only. Aliases and keyword fallback are not part of this request."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    scopes: list["ScopeSelection"] = Field(min_length=1, max_length=8)
+
+    @field_validator("query")
+    @classmethod
+    def nonblank_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        if any(ord(char) < 32 and char not in "\t\n" or ord(char) == 127 for char in value):
+            raise ValueError("query contains an unsupported character")
+        if any(0x202A <= ord(char) <= 0x202E or 0x2066 <= ord(char) <= 0x2069 for char in value):
+            raise ValueError("query contains an unsupported character")
+        return value
+
+    @model_validator(mode="after")
+    def distinct_scopes(self):
+        keys = [(item.world_id, item.scope_id) for item in self.scopes]
+        if len(keys) != len(set(keys)):
+            raise ValueError("scopes must be distinct")
+        return self
+
+
+def readable_meaning_quote(value: str) -> bool:
+    return (
+        1 <= len(value) <= 320
+        and any(char.isalnum() for char in value)
+        and all(
+            char in "\t\n" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"} for char in value
+        )
+    )
+
+
+class MeaningResponse(Model):
+    """One exact current span, or no support. Never a nearest suggestion."""
+
+    state: Literal["supported", "no_support"]
+    hit: SourceHit | None = None
+
+    @model_validator(mode="after")
+    def one_current_span(self):
+        if (self.state == "supported") != (self.hit is not None):
+            raise ValueError("supported meaning returns exactly one hit")
+        if self.hit is not None and (
+            self.hit.superseded_by is not None or not readable_meaning_quote(self.hit.snippet)
+        ):
+            raise ValueError("a meaning hit must be one current exact span")
+        return self
 
 
 class GraphSearchResponse(Model):
