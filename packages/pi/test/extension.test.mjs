@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { registerMemoryWorlds } from "memory-worlds-pi";
-import { MemoryWorldsClient, MemoryWorldsError } from "memory-worlds-pi/client";
+import { registerMemoryWorlds } from "@josephjohncox/memory-worlds-pi";
+import { MemoryWorldsClient, MemoryWorldsError } from "@josephjohncox/memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
 import { CONTEXT_TYPE, entryEpisode, expose, initialState, EXPOSURE_TYPE, memoryContext, RECEIPT_TYPE, restoreState, STATE_TYPE } from "../dist/state.js";
 
@@ -649,7 +649,7 @@ test("configured filesystem spool makes shutdown local and survives reopening wi
     f.client.identity = async () => assert.fail("shutdown must not contact the daemon");
     f.client.captureScope = async () => assert.fail("shutdown must only enqueue");
     await f.run("session_shutdown", { reason: "quit" });
-    const { MemorySpool } = await import("memory-worlds-pi/spool");
+    const { MemorySpool } = await import("@josephjohncox/memory-worlds-pi/spool");
     assert.equal((await new MemorySpool(options.spoolDirectory).status()).pending, 1);
     const reopened = fixture(options); reopened.entries.push(...structuredClone(f.entries));
     const captures = [];
@@ -739,7 +739,7 @@ test("an offline source keeps its original flow guard when later safe reads broa
     f.client.captureScope = async (target, input) => { delivered.push(input); return { episode: { ...input, ...target, id: randomUUID() }, replayed: true }; };
     await f.run("agent_end");
     assert.equal(delivered.length, 2);
-    const { MemorySpool } = await import("memory-worlds-pi/spool");
+    const { MemorySpool } = await import("@josephjohncox/memory-worlds-pi/spool");
     assert.equal((await new MemorySpool(join(folder, "queue")).status()).pending, 0);
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
@@ -990,7 +990,7 @@ test("a never-connected shutdown does no service or spool work; reopening preser
       const before = first.calls.length;
       await first.run("session_shutdown", { reason: "quit" });
       assert.equal(first.calls.length, before);
-      const { MemorySpool } = await import("memory-worlds-pi/spool");
+      const { MemorySpool } = await import("@josephjohncox/memory-worlds-pi/spool");
       assert.equal((await new MemorySpool(options.spoolDirectory).status()).pending, 0);
       const reopened = usabilityClient(fixture(options));
       reopened.entries.push(...structuredClone(first.entries));

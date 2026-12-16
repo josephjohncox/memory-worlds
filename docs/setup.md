@@ -127,6 +127,51 @@ For Codex, Claude Code and OpenCode, use [client export and native integrations]
 Exports reuse the applied setup's credentials and leave global agent settings
 unchanged. Each harness connects to this same running service.
 
+## Start Pi from this checkout
+
+Complete guided setup first (`mise run setup`, then `mise run setup -- run` or
+`mise run setup -- service install --start`, as described above) so the personal
+profile exists and the daemon is running. Then, from this checkout:
+
+```sh
+profile="$HOME/.local/state/memory-worlds/local/pi-personal.json"   # your state_dir
+mise run setup:pi -- --profile "$profile"
+mise run setup:pi -- --profile "$profile" -- --model PROVIDER/MODEL
+```
+
+The second command shows forwarding: everything after the second `--` goes to Pi
+as separate arguments, unchanged and without a shell. `--profile` is required and
+must be an absolute path. There is no default profile.
+
+The task is the only step beyond setup. It:
+
+1. Runs `pi:build`: a locked, script-free `npm ci` and a build of the extension.
+2. Reads the profile (an existing JSON file of at most 64 KiB), validates it with
+   the extension's own configuration parser, and exits with status 2 without
+   starting Pi if it is missing, malformed or invalid. It never opens the token
+   file named inside it, and it contacts no service.
+3. Removes every inherited `MEMORY_WORLDS_*` variable before validation and from
+   Pi's environment, then sets `MEMORY_WORLDS_CONFIG` to the selected profile. A
+   stale `MEMORY_WORLDS_URL` or `MEMORY_WORLDS_TOKEN_FILE` cannot redirect it, and
+   daemon-only settings loaded from `.env` do not reach Pi.
+4. Runs the Pi version pinned in `packages/pi` with `--no-extensions --extension
+   packages/pi`, in the directory mise reports as its original working directory
+   (where you invoked it), and returns Pi's exit status. Any signal that ends Pi
+   is reported as 128 plus its number.
+
+It does not install the extension or change Pi settings. A Memory Worlds package
+registered in your global Pi installation therefore stays as it was, and it cannot
+load a second time during this run because discovered extensions are turned off
+for this invocation only. That also turns off your other discovered extensions
+in this run; start your ordinary `pi` for them. Pi's own state directory, sessions
+and model-provider configuration are used unchanged, but the Pi runtime is the
+checked-in pinned version, which can differ from a globally installed `pi`.
+
+The task creates no credentials and enables nothing. The personal profile's
+`"semanticSearch": true` comes only from `[semantic]` in your `setup.toml` at
+apply time; this task never adds it, and other options you pass go to Pi, not to
+the profile.
+
 ## Scripted local setup
 
 Copy the [local TOML example](../deploy/setup/local.toml) to a private location

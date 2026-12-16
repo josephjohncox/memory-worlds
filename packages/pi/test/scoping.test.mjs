@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { MemoryWorldsClient, MemoryWorldsError, readTokenFile, scopeSelection } from "memory-worlds-pi/client";
+import { MemoryWorldsClient, MemoryWorldsError, readTokenFile, scopeSelection } from "@josephjohncox/memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
-import { executeGraph, graphLimit, graphSelections } from "memory-worlds-pi/graph";
-import { withSubagent, runPiSubagent, createIsolatedPiSession } from "memory-worlds-pi/orchestrator";
+import { executeGraph, graphLimit, graphSelections } from "@josephjohncox/memory-worlds-pi/graph";
+import { withSubagent, runPiSubagent, createIsolatedPiSession } from "@josephjohncox/memory-worlds-pi/orchestrator";
 import { expose, initialState, restoreState, scopeExposure, EXPOSURE_TYPE } from "../dist/state.js";
-import { proposeMemories, reviewMemories, validateReview } from "memory-worlds-pi/curation";
+import { proposeMemories, reviewMemories, validateReview } from "@josephjohncox/memory-worlds-pi/curation";
 
 const rootId = "00000000-0000-4000-8000-000000000001";
 const privateId = "00000000-0000-4000-8000-000000000002";

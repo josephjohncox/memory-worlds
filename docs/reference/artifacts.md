@@ -70,7 +70,7 @@ To pull private images, authenticate with a GitHub credential that has `read:pac
 access to the package. Configure Kubernetes `imagePullSecrets` when required. Do not put
 registry tokens in chart values, manifests or Git history.
 
-The automated pipeline does not publish to PyPI, npm or a public Helm registry.
+Automatic builds do not publish to npm, PyPI, or a public Helm registry.
 Actions artifacts expire. Durable releases retain the signed source tag,
 six distributions, manifest, checksums, immutable image receipt and sanitized
 local qualification receipts as GitHub Release assets. Create them only after the
@@ -78,3 +78,48 @@ exact source commit passes CI, verify the intended asset visibility and containe
 privacy, and verify every asset checksum after downloading it. Repository visibility
 governs access to workflow artifacts and release assets. Publishing packages or
 changing container visibility requires a separate explicit user decision.
+
+## Publish the Pi package
+
+Both npm registries use `@josephjohncox/memory-worlds-pi`. The package manifest
+links it to this repository. The separate `publish-pi.yaml` workflow runs only
+on manual dispatch from `main` in this repository. It does not publish on a
+push, pull request, or release tag event. First make a new annotated tag and
+publish its GitHub Release. The release must be the latest stable release and
+its tag CI and distribution build must have passed. The workflow checks the
+distribution audit and confirms that the Pi tarball matches the release asset's
+SHA-256. Run it before the tag build's Actions artifact expires after 30 days.
+It does not build a different package for each registry. The existing
+`v0.4.0` archive is unscoped and remains unchanged.
+
+Dispatch with `check` first. This runs the checks and an npm dry run without
+registry write credentials. Then choose one publication destination explicitly:
+
+```sh
+gh workflow run publish-pi.yaml --ref main -f tag=vX.Y.Z -f destination=check
+gh workflow run publish-pi.yaml --ref main -f tag=vX.Y.Z -f destination=github-packages
+```
+
+`github-packages` uses the repository's `GITHUB_TOKEN` with `packages: write`.
+GitHub starts a new npm package with private visibility. This workflow does not
+change visibility on an existing package. Grant `read:packages` and package
+access to installers as needed. Configure reviewers on the `github-packages`
+environment before the first publish if the repository requires a second approval.
+
+For npmjs.org, claim the `@josephjohncox` npm namespace with the intended npm
+account. The first npm publish may require an authorized maintainer with 2FA to
+publish the audited tarball and create the package before its settings are
+available. Do not reuse a GitHub token or store an npm token in this repository.
+For subsequent publishes, configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+with GitHub owner `josephjohncox`, repository `memory-worlds`, workflow
+`publish-pi.yaml`, environment `npm-pi`, and permission for `npm publish`.
+Protect that GitHub environment with reviewers as needed. After explicit public
+publication approval, dispatch:
+
+```sh
+gh workflow run publish-pi.yaml --ref main -f tag=vX.Y.Z -f destination=npm
+```
+
+This job uses GitHub OIDC, publishes with public access and needs no npm secret.
+All registry publishes are explicit, and this workflow does not publish other
+clients or change the private container.

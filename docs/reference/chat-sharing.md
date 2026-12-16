@@ -168,7 +168,7 @@ graph extraction completion are distinct receipts, as with explicit publication.
 
 ## Rich Pi integration
 
-`memory-worlds-pi/sharing` exports the classifier settings/parser, decision
+`@josephjohncox/memory-worlds-pi/sharing` exports the classifier settings/parser, decision
 validator, provider-backed classifier, and `ChatSharing` controller. Extensions
 can supply `registerMemoryWorlds(pi, { classifySharing })` to use their own bounded
 classification callback. Its output passes the same strict reference, category,

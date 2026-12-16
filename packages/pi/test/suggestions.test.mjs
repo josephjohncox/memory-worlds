@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { registerMemoryWorlds } from "memory-worlds-pi";
-import { MemoryWorldsClient, MemoryWorldsError } from "memory-worlds-pi/client";
+import { registerMemoryWorlds } from "@josephjohncox/memory-worlds-pi";
+import { MemoryWorldsClient, MemoryWorldsError } from "@josephjohncox/memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
 import { EXPOSURE_TYPE } from "../dist/state.js";
 

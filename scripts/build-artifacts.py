@@ -42,7 +42,7 @@ def versions() -> dict[str, str]:
         chart[field] = match[1]
     if (project["name"], native["name"], opencode["name"], claude["name"], chart["name"]) != (
         "memory-worlds",
-        "memory-worlds-pi",
+        "@josephjohncox/memory-worlds-pi",
         "memory-worlds-opencode",
         "memory-worlds",
         "memory-worlds",
