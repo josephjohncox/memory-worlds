@@ -562,6 +562,9 @@ def _generated(config: SetupConfig, state: dict) -> dict[str, bytes]:
             profile["writeScope"] = profile["readScopes"][0]
             if config.curation is not None and config.curation.mode == "rules":
                 profile["curationSuggestions"] = True
+            # [semantic] is the only setup opt-in. Work and corporate profiles stay off.
+            if config.semantic is not None:
+                profile["semanticSearch"] = True
         if config.pi_profiles:
             result[f"pi-{kind}.json"] = _json(profile)
         if config.mcp_profiles:

@@ -169,7 +169,15 @@ and [Pi rules](reference/pi.md#review-only-curation-suggestions).
 Leave this off unless you want one explicit read against a small set of current
 notes on the local SQLite daemon. It does not run at startup, index in the
 background, or replace keyword search. Add `[semantic]` with both a local
-embedding model and a local verifier model, then restart the daemon. See
+embedding model and a local verifier model. That section is the opt-in: stop the
+API, run `setup apply`, and the generated personal Pi profile gets
+`"semanticSearch": true`. Work and direct corporate profiles do not. Removing
+`[semantic]` and applying again turns off both the daemon settings and that
+profile flag. Do not edit the generated JSON by hand. Set `OLLAMA_NO_CLOUD=1`
+on the Ollama server and restart Ollama before private notes are sent. The
+daemon sends raw note text to that local origin. An over-limit selection is
+refused entirely; use keyword search for a broad collection. Restart the Memory
+Worlds daemon after apply. See
 [local short-note meaning](reference/setup.md#local-short-note-meaning).
 
 ## Add corporate shared memory

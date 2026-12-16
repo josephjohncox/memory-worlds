@@ -184,7 +184,8 @@ the earlier eager design.
 | `/memory target WORLD SCOPE` | Select a private capture target; `off` clears it |
 | `/memory capture on` | Capture future user/assistant text after authorization |
 | `/memory capture off` | Stop automatic capture |
-| `/memory capture TEXT` | Save an explicitly selected private note |
+| `/memory capture TEXT` | Save an explicitly selected private note. The `/memory` selector's Capture editor saves its exact nonblank text, including the words `on` or `off`; cancelling or leaving it blank does nothing |
+| `/memory help`, `/memory help all` | Short task-first commands (capture, search, get, supersede, and meaning only with `semanticSearch`), or every command grouped by task. Unknown words and bare `/memory` without an interactive UI show the short form; Graphiti actions are under `/graph`. Neither needs configuration or the service |
 | `/memory suggestions` | List held curation suggestions after live credential, context and flow checks (`curationSuggestions` only) |
 | `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
 | `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope; replaced sources are omitted |
@@ -400,20 +401,26 @@ scopes are shown as partial. The default profile does not search automatically.
 `/memory meaning QUERY` is a user-only, read-only command for small collections of
 short notes. It is off unless the Pi profile sets `"semanticSearch": true` **and**
 the daemon has its own `[semantic]` embedding and verifier models (see
-[local short-note meaning](setup.md#local-short-note-meaning)). Pi does not install
-or pull models. With the profile off, the command makes no request, reads no token
-and opens no connection. Pi calls `POST /v1/sources/meaning` only for this command: not at
-startup, on a prompt, from a hook, or from a model tool, and the profile `url`
-must be literal `127.0.0.1` or `[::1]`. Pi reports any selected remote mounts
-that it skipped.
+[local short-note meaning](setup.md#local-short-note-meaning)). Guided setup writes
+that flag only in the generated personal profile when `setup.toml` contains
+`[semantic]`, for local and hybrid installs. Work and direct corporate profiles
+never get it. A manual profile sets `"semanticSearch"` explicitly. Starting the
+daemon with semantic environment variables enables only the daemon. Removing
+`[semantic]` and applying setup clears both. Do not hand-edit a generated profile;
+setup checks its recorded hash. Pi does not install or pull models. With the
+profile off, the command makes no request, reads no token and opens no connection.
+Pi calls `POST /v1/sources/meaning` only for this command: not at startup, on a
+prompt, from a hook, or from a model tool, and the profile `url` must be literal
+`127.0.0.1` or `[::1]`. Pi reports any selected remote mounts that it skipped.
 
 Pi sends the query (1 to 1,000 characters) and the selected local read scopes to
 the daemon. One to eight explicit scopes are accepted; with more, select fewer
 (`/memory read none`, then `/memory read WORLD SCOPE`). The daemon sends the
 query and up to 32,000 characters of raw note text to Ollama. It embeds at most
-64 current notes, at most 2,400 characters each, and refuses larger selections
-instead of truncating them. A loopback URL does not stop Ollama from sending
-data off the machine. Before enabling meaning for private notes, set
+64 current notes, at most 2,400 characters each. An over-limit selection is
+refused entirely rather than truncated or partially searched. For a broad
+collection, use `/memory search`. A loopback URL does not stop Ollama from
+sending data off the machine. Before enabling meaning for private notes, set
 `OLLAMA_NO_CLOUD=1` on the Ollama server and restart it.
 
 Pi then shows either:

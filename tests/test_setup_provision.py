@@ -23,6 +23,7 @@ from memory_worlds.models import (
     UpdateScopeGrant,
 )
 from memory_worlds.mounts import MountConfig
+from memory_worlds.semantic import SemanticSettings
 from memory_worlds.setup_config import (
     CorporateSettings,
     EmbeddingSettings,
@@ -547,6 +548,88 @@ def test_enabling_curation_reuses_authority_credentials_and_source(tmp_path):
     assert apply_setup(config)["replayed"] is True
     assert read_json(config.path("pi-personal.json")) == profile
     assert "MEMORY_WORLDS_CURATION_MODE" not in runtime_environment(config)
+
+
+def test_semantic_opt_in_toggles_only_the_personal_profile_and_keeps_notes(tmp_path):
+    config = config_for(tmp_path)
+    apply_setup(config)
+    state = read_json(config.path("state.json"))
+    world_id = state["resources"]["personal"]["world_id"]
+    scope_id = UUID(state["resources"]["personal"]["scope_id"])
+    credential = token(config, "personal")
+    store = MemoryStore(config.data_dir)
+    principal = store.authenticate(credential)
+    episode = store.capture(
+        principal,
+        world_id,
+        EpisodeInput(
+            scope_id=scope_id,
+            source_id="semantic-reconfigure-fixture",
+            content="Synthetic note that pre-dates the meaning opt-in.",
+            occurred_at=datetime(2026, 10, 21, tzinfo=UTC),
+            project=False,
+        ),
+    ).episode
+    profile = read_json(config.path("pi-personal.json"))
+    assert "semanticSearch" not in profile
+    assert "MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL" not in runtime_environment(config)
+
+    enabled = config.model_copy(
+        update={
+            "semantic": SemanticSettings(
+                embedding_model="fixture-embed", verifier_model="fixture-verify"
+            )
+        }
+    )
+    assert apply_setup(enabled)["replayed"] is True
+    assert apply_setup(enabled)["replayed"] is True
+    after = read_json(enabled.path("state.json"))
+    assert after["authority_id"] == state["authority_id"]
+    assert after["resources"] == state["resources"]
+    assert token(enabled, "personal") == credential
+    assert read_json(enabled.path("pi-personal.json")) == {**profile, "semanticSearch": True}
+    environment = runtime_environment(enabled)
+    assert environment["MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL"] == "fixture-embed"
+    assert environment["MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL"] == "fixture-verify"
+    assert store.get_episode(principal, world_id, episode.id, scope_id=scope_id) == episode
+
+    assert apply_setup(config)["replayed"] is True
+    assert apply_setup(config)["replayed"] is True
+    restored = read_json(config.path("state.json"))
+    assert restored["authority_id"] == state["authority_id"]
+    assert restored["resources"] == state["resources"]
+    assert read_json(config.path("pi-personal.json")) == profile
+    assert "semanticSearch" not in read_json(config.path("pi-personal.json"))
+    assert "MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL" not in runtime_environment(config)
+    assert token(config, "personal") == credential
+    assert store.get_episode(principal, world_id, episode.id, scope_id=scope_id) == episode
+
+
+def test_semantic_opt_in_never_reaches_work_or_corporate_profiles(tmp_path):
+    config = config_for(tmp_path, hybrid=True)
+    bind_corporate(config)
+    apply_setup(config)
+    resources = read_json(config.path("state.json"))["resources"]
+    for kind in ("personal", "work", "corporate"):
+        assert "semanticSearch" not in read_json(config.path(f"pi-{kind}.json"))
+
+    config.semantic = SemanticSettings(
+        embedding_model="fixture-embed", verifier_model="fixture-verify"
+    )
+    apply_setup(config)
+    personal = read_json(config.path("pi-personal.json"))
+    assert personal["semanticSearch"] is True
+    assert personal["readMountIds"] == []
+    assert personal["automaticCapture"] is False and personal["retrieval"]["enabled"] is False
+    for kind in ("work", "corporate"):
+        assert "semanticSearch" not in read_json(config.path(f"pi-{kind}.json"))
+    assert read_json(config.path("state.json"))["resources"] == resources
+
+    disabled = config.model_copy(update={"semantic": None})
+    apply_setup(disabled)
+    for kind in ("personal", "work", "corporate"):
+        assert "semanticSearch" not in read_json(disabled.path(f"pi-{kind}.json"))
+    assert read_json(disabled.path("state.json"))["resources"] == resources
 
 
 def test_rules_default_only_in_the_generated_personal_profile(tmp_path):
