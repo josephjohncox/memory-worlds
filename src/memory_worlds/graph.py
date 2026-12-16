@@ -278,6 +278,8 @@ class GraphitiAdapter:
             batch_size=c.embedding_batch_size,
         )
         if c.backend == "neptune":
+            if c.neptune_host is None or c.aoss_host is None:
+                raise Unavailable("Neptune requires explicit Neptune and OpenSearch hosts")
             try:
                 from graphiti_core.driver.neptune_driver import NeptuneDriver
             except ImportError as exc:
@@ -286,10 +288,10 @@ class GraphitiAdapter:
                 ) from exc
 
             class PrivateNeptuneDriver(NeptuneDriver):
-                def _run_query(self, query, params):
+                def _run_query(self, cypher_query_, params):
                     # The upstream exception handler logs complete query parameters,
                     # including source text. Preserve execution without that logging.
-                    query = str(self._sanitize_parameters(query, params))
+                    query = str(self._sanitize_parameters(cypher_query_, params))
                     return self.client.query(query, params=params), None, None
 
             # Ambient AWS credentials come from the IAM/SDK chain. No static keys
@@ -534,7 +536,8 @@ class GraphitiAdapter:
                 await self._aws_call(self._close())
             finally:
                 loop.call_soon_threadsafe(loop.stop)
-                await asyncio.to_thread(thread.join)
+                if thread is not None:
+                    await asyncio.to_thread(thread.join)
                 loop.close()
                 self._aws_loop = self._aws_thread = None
         else:

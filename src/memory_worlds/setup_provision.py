@@ -257,13 +257,16 @@ def _resource(config: SetupConfig, kind: str) -> dict:
     }
 
 
-def _new_journal(config: SetupConfig, corporate: dict | None, metadata, adopt: Path | None):
-    present = metadata is not None and metadata.get("bootstrapped") == "1"
-    if present and adopt is None:
+def _new_journal(
+    config: SetupConfig, corporate: dict | None, metadata: dict | None, adopt: Path | None
+):
+    existing = metadata if metadata is not None and metadata.get("bootstrapped") == "1" else None
+    if existing is not None and adopt is None:
         raise Conflict("Existing authority requires explicit adoption and its administrator token")
-    if adopt is not None and not present:
+    if adopt is not None and existing is None:
         raise Conflict("Adoption requires an already initialized local authority")
-    authority_id = metadata["authority_id"] if present else uuid4().hex
+    present = existing is not None
+    authority_id = existing["authority_id"] if existing is not None else uuid4().hex
     resources = {"personal": _resource(config, "personal")}
     if config.mode == "hybrid":
         resources["work"] = _resource(config, "work")
@@ -557,6 +560,8 @@ def _generated(config: SetupConfig, state: dict) -> dict[str, bytes]:
         profile = _profile(config.url, resource["token_file"], resource=resource, mounts=selected)
         if kind == "personal":
             profile["writeScope"] = profile["readScopes"][0]
+            if config.curation is not None and config.curation.mode == "rules":
+                profile["curationSuggestions"] = True
         if config.pi_profiles:
             result[f"pi-{kind}.json"] = _json(profile)
         if config.mcp_profiles:
@@ -712,13 +717,12 @@ def _apply_stopped(config: SetupConfig, corporate, previous, adopt_admin_file):
     ):
         raise Conflict("Authority was initialized outside this setup operation")
     before_corporate = journal.get("corporate")
-    if (before_corporate is None) != (corporate is None) or (
-        corporate is not None
-        and any(
-            before_corporate.get(key) != corporate.get(key)
-            for key in ("url", "authority_id", "user_id", "token_file")
-        )
-    ):
+    keys = ("url", "authority_id", "user_id", "token_file")
+    before_binding = (
+        tuple(before_corporate.get(key) for key in keys) if before_corporate is not None else None
+    )
+    current_binding = tuple(corporate.get(key) for key in keys) if corporate is not None else None
+    if before_binding != current_binding:
         raise Conflict("Corporate authority or user binding changed; create a separate setup")
     tokens = {}
     if journal["adopted"]:

@@ -16,6 +16,7 @@ import tarfile
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "deploy/helm/memory-worlds"
@@ -91,7 +92,15 @@ def claude_archive(output: Path, version: str, timestamp: int) -> Path:
     return target
 
 
-def source_receipt(expected_sha: str | None, require_clean: bool) -> dict[str, object]:
+class SourceReceipt(TypedDict):
+    commit: str
+    commit_tree: str
+    clean: bool
+    tracked_working_tree_sha256: str
+    commit_timestamp: int
+
+
+def source_receipt(expected_sha: str | None, require_clean: bool) -> SourceReceipt:
     sha = command(["git", "rev-parse", "HEAD"], capture=True)
     if not re.fullmatch(r"[a-f0-9]{40}", sha) or (expected_sha and sha != expected_sha):
         raise SystemExit("The checkout does not match the expected full source commit")
@@ -182,7 +191,7 @@ def main() -> None:
             [args.npm, "pack", "--ignore-scripts", "--pack-destination", str(output)],
             cwd=ROOT / "packages" / package,
         )
-    claude_archive(output, release_versions["claude"], int(source["commit_timestamp"]))
+    claude_archive(output, release_versions["claude"], source["commit_timestamp"])
     command(
         [
             args.helm,

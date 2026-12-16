@@ -25,6 +25,10 @@ from .models import (
     ScopedPublication,
     ScopeFlow,
     SearchRequest,
+    SourceGetRequest,
+    SourceOpen,
+    SourceSupersede,
+    SourceSupersedeReceipt,
     UpdateAlias,
     UpdateScopeGrant,
     World,
@@ -63,7 +67,7 @@ class Client:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, exc_type, exc_value, traceback):
         self.http.close()
 
     def request(self, method: str, path: str, **kwargs) -> Any:
@@ -298,6 +302,28 @@ class Client:
         return Episode.model_validate(
             self.request(
                 "GET", f"{scope_path(world_id, scope_id)}/episodes/{quote(episode_id, safe='')}"
+            )
+        )
+
+    def get_source(self, request: SourceGetRequest) -> SourceOpen:
+        episode = SourceOpen.model_validate(
+            self.request("POST", "/v1/sources/get", json=request.model_dump(mode="json"))
+        )
+        if episode.id != request.id or not any(
+            scope.world_id == episode.world_id and scope.scope_id == episode.scope_id
+            for scope in request.scopes
+        ):
+            raise ValueError("Source response does not match the selected note and scopes")
+        return episode
+
+    def supersede_source(
+        self, world_id: str, scope_id: UUID | str, request: SourceSupersede
+    ) -> SourceSupersedeReceipt:
+        return SourceSupersedeReceipt.model_validate(
+            self.request(
+                "POST",
+                f"{scope_path(world_id, scope_id)}/sources/supersede",
+                json=request.model_dump(mode="json"),
             )
         )
 

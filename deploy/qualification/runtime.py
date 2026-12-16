@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 
 from memory_worlds.models import CreateScope, EpisodeInput, ScopeKind
@@ -66,7 +67,7 @@ def bootstrap():
             scope_id=private.id,
             source_id="qualification-private-fixture",
             content="Synthetic operator note stays outside OIDC shared groups.",
-            occurred_at="2026-10-20T12:00:00Z",
+            occurred_at=datetime(2026, 10, 20, 12, tzinfo=UTC),
             project=False,
         ),
     )

@@ -8,6 +8,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -36,7 +37,7 @@ def _command(data_dir, *arguments, url=None):
     return [*command, *arguments]
 
 
-def _cli(data_dir, *arguments, url=None, token=None, text=None, denied=False):
+def _cli(data_dir, *arguments, url=None, token=None, text=None, denied=False) -> Any:
     result = subprocess.run(
         _command(data_dir, *arguments, url=url),
         cwd=ROOT,
@@ -307,14 +308,16 @@ def test_cli_daemons_queue_offline_recover_after_kill_and_deliver_once(tmp_path)
             assert recalled["complete"] and len(recalled["results"]) == 1
             source = recalled["results"][0]
             assert source["id"] == receipt["remote_episode_id"]
-            assert source["content"] == selected and source["source_type"] == "publication"
+            assert source["record_type"] == "source"
+            assert "capacity" in source["snippet"]
+            assert "content" not in source and "metadata" not in source
+            assert len(source["snippet"]) <= 320
             assert source["authority_id"] == team["authority_id"]
             assert source["world_id"] == team["id"] and source["mount_id"] == "work"
             assert (
                 source["source_id"]
                 == f"publication:{local_init['world']['authority_id']}:{queued['id']}"
             )
-            assert source["source_ref"] is None and source["metadata"] == {}
             status = _cli(
                 remote_data, "status", team["id"], url=remote_url, token=connector["token"]
             )

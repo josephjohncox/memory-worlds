@@ -13,7 +13,9 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .curation import CurationSettings
 from .errors import MemoryError
+from .semantic import SemanticSettings
 from .setup_files import check_path, private_read, write_private
 
 
@@ -128,8 +130,12 @@ class SetupConfig(BaseModel):
     instance: str = Field(default="default", pattern=r"^[a-z][a-z0-9-]{0,39}$")
     mode: Literal["local", "hybrid"] = "local"
     owner: str = Field(default="owner", pattern=r"^[a-zA-Z0-9_-]{1,100}$")
-    data_dir: Path | None = None
-    state_dir: Path | None = None
+    data_dir: Path = Field(
+        default_factory=lambda data: Path.home() / ".local/share/memory-worlds" / data["instance"]
+    )
+    state_dir: Path = Field(
+        default_factory=lambda data: Path.home() / ".local/state/memory-worlds" / data["instance"]
+    )
     adopt_admin_file: Path | None = None
     host: Literal["127.0.0.1"] = "127.0.0.1"
     port: int = Field(default=8787, ge=1024, le=65535, strict=True)
@@ -140,15 +146,13 @@ class SetupConfig(BaseModel):
     pi_profiles: bool = Field(default=True, strict=True)
     mcp_profiles: bool = Field(default=False, strict=True)
     corporate: CorporateSettings | None = None
+    curation: CurationSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    semantic: SemanticSettings | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def paths_and_mode(self):
-        self.data_dir = check_path(
-            self.data_dir or Path.home() / ".local/share/memory-worlds" / self.instance
-        )
-        self.state_dir = check_path(
-            self.state_dir or Path.home() / ".local/state/memory-worlds" / self.instance
-        )
+        self.data_dir = check_path(self.data_dir)
+        self.state_dir = check_path(self.state_dir)
         if self.adopt_admin_file is not None:
             # A per-operation override can supersede a stale external reference.
             # Keep the saved value in the digest; inspect only the selected file

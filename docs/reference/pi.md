@@ -43,9 +43,9 @@ Create `~/.pi/agent/memory-worlds.json` with explicit world/scope UUIDs or `@ali
 
 Replace each example with an authorized identifier. References such as
 `{"world_id":"@personal","scope_id":"@notes"}` resolve against live visible
-service objects when a session starts. The session stores canonical IDs; renaming
-an alias cannot silently retarget existing chat state. Missing or ambiguous aliases
-fail explicitly. `project` and `global` remain explicit graph bindings; the
+service objects on first use. The session stores canonical IDs after resolution.
+Renaming an alias cannot retarget a resolved selection in an existing chat.
+Missing or ambiguous aliases fail explicitly. `project` and `global` remain explicit graph bindings; the
 extension never derives authority from a directory or repository name.
 
 Store the agent credential in a private regular file (`chmod 600`). Tokens are read
@@ -81,6 +81,8 @@ resolve to absolute paths. This is user configuration, never project-local.
 | `correctionHints` | `true`; show likely correction/preference hints |
 | `reviewCorrections` | `false`; requires a host-supplied review callback |
 | `sharing` | Unset; classifier policy, enabled per chat by the user |
+| `curationSuggestions` | `false` in manual profiles. Setup enables it in the personal profile in `rules` mode. Requires a loopback `url` and a private `writeScope` |
+| `semanticSearch` | `false`. Allows the manual `/memory meaning QUERY` command. Requires a literal `127.0.0.1` or `[::1]` `url` (not `localhost`), and the daemon needs its own `[semantic]` models |
 | `cliPath` | `memory-worlds`; trusted local Python CLI for directory import |
 
 Retrieval permits `source` or `graph`, a limit of 1–20 and `maxChars` of
@@ -149,8 +151,19 @@ connectivity, capture policy, exposure warnings and sharing mode. Use
 deliveries. Expand evidence messages to inspect authority/world/scope/source
 attribution.
 
-See the [startup audit](pi-startup.md) for measurements and a reproducible
-`mise run pi:startup:audit` command.
+Startup and ordinary chat do not depend on the service. Session start restores only
+local state and makes no HTTP request; the status bar shows `memory: not connected`
+until the first explicit command or model tool call that needs the service verifies
+it once for that session (concurrent first uses share the attempt, and a failed
+attempt is retried on the next explicit use without `/reload`). With retrieval,
+automatic capture, chat sharing, and correction review off, ordinary turns make
+no memory request. If a user message matches a suggestion rule, Pi checks it in
+the background after the turn settles. Other opt-in automation can wait for the
+service when it runs. `/memory capture off`,
+`target off`, `sharing private|status|pending|dismiss`, `spool status` and `help`
+work without a daemon. See the [startup audit](pi-startup.md) for the contract, a
+reproducible `mise run pi:startup:audit` command, and historical measurements of
+the earlier eager design.
 
 | Command | Behavior |
 | --- | --- |
@@ -172,8 +185,13 @@ See the [startup audit](pi-startup.md) for measurements and a reproducible
 | `/memory capture on` | Capture future user/assistant text after authorization |
 | `/memory capture off` | Stop automatic capture |
 | `/memory capture TEXT` | Save an explicitly selected private note |
-| `/memory search QUERY` | Retrieve graph evidence |
-| `/memory source QUERY` | Retrieve durable source evidence explicitly |
+| `/memory suggestions` | List held curation suggestions after live credential, context and flow checks (`curationSuggestions` only) |
+| `/memory remember ID` | Save one held suggestion's exact excerpt to the current private target |
+| `/memory search QUERY` | Keyword search: up to five ranked source snippets with copyable episode IDs, timestamp and scope; replaced sources are omitted |
+| `/memory search --history QUERY` | The same search over local read scopes only, including replaced sources, each with its immediate `superseded by ID`; remote mounts are not searched and the output says so |
+| `/memory meaning QUERY` | Optional manual check of the selected local read scopes for one supporting excerpt (`semanticSearch` only). Shows one sourced excerpt of at most 320 characters, or `no_support`; `/memory get 1` opens its original. Not a keyword search and never a fallback to one |
+| `/memory get NUMBER_OR_ID` | Open a local result by its number in the last displayed search or by its stable episode ID; shows `superseded by ID` when the source was replaced |
+| `/memory supersede OLD_ID REPLACEMENT_ID` | Link two of your own private sources in the current private target: the old one stops appearing in ordinary search. Stable 32-character IDs only; result numbers are refused |
 | `/memory alias project WORLD SCOPE` | Bind the project alias; `global` binds the other alias |
 | `/memory share WORLD SCOPE TEXT` | Publish selected text to another local scope |
 | `/memory sharing review WORLD SCOPE` | Classify future messages into proposals for user approval |
@@ -189,8 +207,55 @@ See the [startup audit](pi-startup.md) for measurements and a reproducible
 | `/memory spool status` | Inspect the configured local queue |
 | `/memory spool drain` | Dispatch sources pinned to the current credential and authority |
 
-The model receives `memory_discover`, `memory_search`, `memory_capture`,
-`memory_status`, and `graph`.
+### Review-only curation suggestions
+
+Guided setup enables local rules in the personal Pi profile by default. Manual
+profiles can enable `"curationSuggestions": true` with a loopback service URL and
+a private `writeScope`. Use these examples as normal chat messages:
+
+| Example | Suggestion |
+| --- | --- |
+| `Across my projects, use UTC for timestamps.` | Personal-global preference |
+| `In this repo, check migrations before a release.` | Project procedure if a project is bound |
+| `When acting as @reviewer, check links before approval.` | Agent procedure if the named agent matches |
+| `Decision: Keep the source journal on SQLite.` | Review if the statement has no explicit scope |
+
+Use `Correction:`, `Repeatable procedure:`, or `I prefer` for other review
+candidates. The original statement stays intact, including scope qualifiers.
+Use `Remember globally:` or `Remember for project @alias:` to label an explicit
+excerpt. A label does not change the note's audience or save it. The `agent_settled` hook only
+schedules work and returns at once, so an unreachable service never holds Pi's
+settle and no scheduled work keeps Pi alive by itself. It considers only the
+newest plain user message from a completed turn, up to 1,000 Unicode characters.
+It excludes cancelled turns, slash commands, images, and assistant or tool
+messages. Local checks skip ordinary requests, temporary directions, sensitive
+text, and opt-outs before connecting. When
+one request is in flight, Pi skips later candidates rather than queuing them.
+
+The job connects lazily, pins one credential, and checks the context, authority,
+private destination, a registered named agent (a random session UUID does not
+qualify), exposed scopes and flow before and after the request. Foreign or unknown
+exposure sends nothing. Pi sends `project_scope` only when the bound graph project
+is a current read selection and its audience permits flow to the private target.
+The service must return an exact, bounded excerpt from the user message.
+
+Pi holds at most five suggestions. The footer shows only the count. Pi does not
+show the excerpts, save them, inject them into a prompt, or start another turn. Session, tree, target,
+identity or exposure changes cancel or discard them. `/memory capture off` also
+clears held suggestions. `/memory suggestions` lists them
+only after a live recheck of credential, authority, context, branch and flow.
+`/memory remember ID` repeats the check and saves the exact excerpt to the current
+private target with `project: false` and the original message time and source
+reference. The label and any canonical project scope are recall metadata only.
+A retry after a lost acknowledgment repeats the same write. A label or classifier can neither publish, grant,
+choose a destination nor save. Only these two user commands exist; the model has no
+tool for either.
+
+The model receives `memory_discover`, `memory_search`, `memory_get`, `memory_capture`,
+`memory_status`, and `graph`. `memory_search` defaults to the same keyword source
+search as `/memory search` (`mode: "graph"` selects Graphiti); `memory_get` opens
+one local original by ID only within the user's selected read scopes and fails
+without a selection. Both are explicit reads: nothing is injected automatically.
 Publication requires a user command or a user-enabled sharing rule. A model tool
 cannot enable a rule or choose its destination. An explicit selected note remains
 available when automatic capture is off. See [chat sharing modes](../chat-sharing.md)
@@ -315,8 +380,98 @@ Capture defaults off. Automatic capture requires an explicit private `writeScope
 and consent through configuration or `/memory capture on`. Once captured, memory
 queues Graphiti extraction by default (`projectCaptured: true`). Set
 `projectCaptured: false` only for explicit source maintenance or recovery.
-`/memory search` and the memory search tool retrieve graph evidence by default;
-`/memory source` requests source records explicitly.
+`/memory search` ranks up to five source snippets (at most 320 characters each)
+from a per-scope keyword index and does not call the graph or a model. Each result
+shows the episode ID, timestamp, world/scope names and the scope IDs. Run
+`/memory get 2` to open the second displayed result, or use the stable ID in a
+new chat. Numbers do not survive a scope change or session switch. Opening a
+source checks live authorization, shows the original up to
+`retrieval.maxChars` (default 8000) with an explicit truncation marker, and
+records the scope exposure before the text reaches you or the model. The open is
+discarded if Pi is cancelled, the session changes or the read selection changes
+while it is in flight. Remote mount snippets are labeled remote and are not
+opened locally. Search reports no searchable terms separately from no matches.
+If an index is still building, repeat the search to continue. Results from ready
+scopes are shown as partial. The default profile does not search automatically.
+`/graph search` retrieves relationship evidence.
+
+### Optional local meaning check
+
+`/memory meaning QUERY` is a user-only, read-only command for small collections of
+short notes. It is off unless the Pi profile sets `"semanticSearch": true` **and**
+the daemon has its own `[semantic]` embedding and verifier models (see
+[local short-note meaning](setup.md#local-short-note-meaning)). Pi does not install
+or pull models. With the profile off, the command makes no request, reads no token
+and opens no connection. Pi calls `POST /v1/sources/meaning` only for this command: not at
+startup, on a prompt, from a hook, or from a model tool, and the profile `url`
+must be literal `127.0.0.1` or `[::1]`. Pi reports any selected remote mounts
+that it skipped.
+
+Pi sends the query (1 to 1,000 characters) and the selected local read scopes to
+the daemon. One to eight explicit scopes are accepted; with more, select fewer
+(`/memory read none`, then `/memory read WORLD SCOPE`). The daemon sends the
+query and up to 32,000 characters of raw note text to Ollama. It embeds at most
+64 current notes, at most 2,400 characters each, and refuses larger selections
+instead of truncating them. A loopback URL does not stop Ollama from sending
+data off the machine. Before enabling meaning for private notes, set
+`OLLAMA_NO_CLOUD=1` on the Ollama server and restart it.
+
+Pi then shows either:
+
+- one supporting excerpt (at most 320 characters) from one current note, with its
+  episode ID, timestamp and scope, as untrusted evidence. Pi records the scope
+  exposure before showing it, and `/memory get 1` opens the whole original the
+  excerpt came from. Only the exact excerpt is shown, never a paraphrase or a
+  summary. If the full excerpt and its reference do not fit `retrieval.maxChars`,
+  Pi reports that instead and does not assign a number.
+- `no_support`: no selected note supports the query. This is not a nearest
+  suggestion and is not a keyword search. Local models can miss real matches, so
+  use `/memory search QUERY` if the question matters.
+
+These are different from a daemon refusal or outage. Not configured, busy, timed
+out, non-loopback, over a limit and unavailable each show their own fixed message.
+These are not `no_support` and Pi does not fall back to keyword search. An outage
+is reported as a failed operation. A new `meaning` command, a refusal, an outage or
+`no_support` clears the numbers from the previous result. Cancelling Pi, switching
+session or branch, or changing the read selection, credential or authority while
+the call is in flight discards the excerpt. The meaning request has a 40-second
+client timeout and a 35-second daemon budget. Connection and identity checks,
+ordinary search, startup, and turns keep their usual timeouts.
+
+This operation does not persist query text, note text, or embeddings. It has no
+background indexing. Each call re-embeds the selected notes, so it is slower than keyword
+search. Quality depends on the local models you choose and has not been qualified here: treat
+the result as a convenience for a person to confirm, not a measured guarantee. A match
+is not publication, a grant, or a capture, and it does not change prompts.
+
+### Replacing a stale note
+
+Source notes are never edited. When a newer note replaces an older one, run
+`/memory supersede OLD_ID REPLACEMENT_ID` with the stable IDs from `/memory
+search`. Pi sends the link to the *current private write target* only (an
+`agent-persistent` or `invocation-private` scope), never to a world-shared,
+run-shared, remote or other scope. The service requires read and write on that
+exact scope and both episodes to be attributable to your user identity, and
+refuses a self-link, a cycle, a second replacement for one note, and a
+replacement that is itself replaced. The original actor can repeat the command
+without another write while both notes remain visible. The command changes only
+keyword source recall: it
+does not alter note content, queue graph work, change historical Graphiti
+relationships or publish anything. It is a user command; the model has no tool
+for it, and nothing links sources automatically. A successful link clears the
+numbers from the last displayed search, so run `/memory search` again before
+using `/memory get N`.
+
+Ordinary `/memory search`, `memory_search` and delegated child searches omit a
+replaced note. Use `/memory search --history QUERY` to see replaced notes in
+your local read scopes; each row shows `superseded by ID` (the immediate
+replacement) and `/memory get ID` shows the same line. If the replacement is
+later erased, the older note does not reappear in ordinary search, and an erased
+or retracted note itself never appears or opens. Pi shows a link only when it is
+a canonical 32-character ID different from the note itself, from a local result
+in your own scope; a malformed or remote link is ignored or rejected as an
+invalid response. OpenCode never requests history and rejects any hit that
+names a replacement.
 
 Only future user/assistant text on the active branch is captured automatically.
 Images, thinking blocks and tool output are excluded. Original session/entry IDs,
@@ -338,11 +493,16 @@ Enqueue checks a 10,000-envelope and 64 MiB capacity. Matching immutable retries
 remain permitted when full. Use a local filesystem. A new credential never adopts
 another credential's pending sources automatically.
 
-Completed turns and precompaction flush capture with a five-second total budget.
-With a spool configured, shutdown only enqueues locally and performs no HTTP drain.
-A later healthy turn or `/memory spool drain` dispatches pending envelopes. Without
-it, persisted Pi session entries provide retry durability; `--no-session` provides
-no durability across process exit.
+After connection, capture at turn end and before compaction has a five-second
+budget. With a spool, shutdown of a connected session only enqueues locally. A
+session that never connected does no capture work at shutdown. When you reopen a
+persisted session, a healthy turn can capture entries from its saved window. If
+the profile changes before its aliases resolve, capture stops rather than sending
+those entries to a different destination.
+
+A later healthy turn or `/memory spool drain` sends queued envelopes. Without a
+spool, persisted Pi session entries support retry. With `--no-session`, the entries
+do not survive process exit.
 
 Pre-turn retrieval is separately opt-in. It requests at most 20 records and renders
 at most 32,000 characters. Evidence enters a labeled custom message; the extension
@@ -386,7 +546,8 @@ scopes and rejects inherited messages. Its fresh temporary cwd and agent directo
 use in-memory sessions/settings and load no ambient context files, extensions,
 skills, prompt templates, MCP, shell or filesystem tools. The model runtime is an
 explicit operator dependency. Normal children receive `memory_discover`, scoped
-memory search, and invocation-private capture tools. Discovery uses only the
+memory search (default source snippets), `memory_get` (only when the delegation
+has a read selection), and invocation-private capture tools. Discovery uses only the
 child's delegated credential: it reveals readable delegated scopes and the child's
 own private scope, without inheriting the parent's wider roster or remote mounts.
 Their token stays in a closure and is cleared
@@ -417,5 +578,8 @@ credential rotation, immutable retries, spool retention, branch exposure, select
 publication, isolated Pi sessions and validated review. RPC smokes load the actual
 Pi package and exercise a real authenticated Python daemon with SQLite. Set
 `MEMORY_WORLDS_SMOKE_PYTHON` to an installed Python interpreter containing Memory
-Worlds and uvicorn. The sharing smoke also exercises the actual Pi model registry
-with a synthetic provider. These smokes use synthetic data and no paid-model calls.
+Worlds and uvicorn. The service smoke uses the pinned Pi CLI by default. To test
+another local Pi build, set `MEMORY_WORLDS_SMOKE_PI_CLI` to its `dist/bundle/cli.js`.
+The smoke verifies that a fresh chat can recall an approved note on request,
+without injecting the note into a normal prompt. The service and sharing smokes
+use synthetic providers and do not call a real model.

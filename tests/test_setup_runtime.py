@@ -119,6 +119,7 @@ def hybrid_provisioned(tmp_path):
             "world_ids": ["team"],
         },
     )
+    assert configured.corporate is not None
     token_path = configured.path("corporate.token")
     content = b"synthetic-corporate-user-token\n"
     write_private(token_path, content)
@@ -293,6 +294,9 @@ def test_runtime_environment_uses_only_configured_local_backends_and_file_creden
     assert not any("synthetic-ambient-secret" in value for value in environment.values())
     assert "MEMORY_WORLDS_DATABASE_URL" not in environment
     assert "MEMORY_WORLDS_MOUNTS_FILE" not in environment
+    assert "MEMORY_WORLDS_CURATION_MODE" not in environment
+    assert "MEMORY_WORLDS_CURATION_MODEL" not in environment
+    assert "MEMORY_WORLDS_CURATION_ORIGIN" not in environment
 
 
 @pytest.mark.parametrize(
@@ -479,6 +483,22 @@ def test_unowned_api_port_prevents_startup(tmp_path, monkeypatch):
         )
         with pytest.raises(Conflict, match="port is already occupied"):
             runtime.run_setup(configured)
+
+
+def test_setup_port_probe_allows_restart_after_closed_connection():
+    with socket.socket() as listener, socket.socket() as peer:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        host, port = listener.getsockname()
+        with pytest.raises(Conflict, match="port is already occupied"):
+            runtime._available(host, port)
+        peer.settimeout(2)
+        peer.connect((host, port))
+        connection, _ = listener.accept()
+        connection.close()
+        assert peer.recv(1) == b""
+    runtime._available(host, port)
 
 
 def test_doctor_absent_state_creates_no_directories_or_store(tmp_path, monkeypatch):
@@ -813,7 +833,7 @@ def test_doctor_sends_no_bearer_when_a_replacement_listener_takes_the_daemon_por
             self.end_headers()
             self.wfile.write(b"{}")
 
-        def log_message(self, *_args):
+        def log_message(self, format, *args):
             pass
 
     original_listener = ThreadingHTTPServer(("127.0.0.1", 0), Listener)
@@ -1052,3 +1072,60 @@ def test_python_bootstrap_does_not_start_wizard_when_locked_tool_installation_fa
         ["install", "--locked", "python", "uv"]
     ]
     assert not list(tmp_path.glob("**/setup.toml"))
+
+
+def test_curation_runtime_environment_is_explicit_and_does_not_inherit_graph_credentials(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MEMORY_WORLDS_CURATION_MODE", "ollama")
+    monkeypatch.setenv("MEMORY_WORLDS_CURATION_MODEL", "ambient-model")
+    monkeypatch.setenv("MEMORY_WORLDS_CURATION_ORIGIN", "http://10.1.2.3:11434")
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_API_KEY", "synthetic-graph-key")
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_BASE_URL", "http://10.1.2.3/v1")
+    configured, _ = provisioned(
+        tmp_path,
+        curation={
+            "mode": "ollama",
+            "model": "fixture-local",
+        },
+    )
+    environment = runtime.runtime_environment(configured)
+    assert environment["MEMORY_WORLDS_CURATION_MODE"] == "ollama"
+    assert environment["MEMORY_WORLDS_CURATION_MODEL"] == "fixture-local"
+    assert environment["MEMORY_WORLDS_CURATION_ORIGIN"] == "http://127.0.0.1:11434"
+    assert "MEMORY_WORLDS_CURATION_AGENT" not in environment
+    assert "MEMORY_WORLDS_CURATION_PROJECT" not in environment
+    assert "MEMORY_WORLDS_CURATION_API_KEY" not in environment
+    assert environment["MEMORY_WORLDS_LLM_BASE_URL"] == "http://127.0.0.1:9/v1"
+    assert "synthetic-graph-key" not in environment.values()
+    assert "ambient-model" not in environment.values()
+    assert "10.1.2.3" not in json.dumps(environment)
+
+
+def test_semantic_runtime_environment_is_opt_in_and_does_not_reuse_provider_credentials(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_API_KEY", "synthetic-graph-key")
+    monkeypatch.setenv("MEMORY_WORLDS_LLM_MODEL", "ambient-extractor")
+    monkeypatch.setenv("MEMORY_WORLDS_EMBEDDING_MODEL", "ambient-embedder")
+    monkeypatch.setenv("MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL", "ambient-semantic")
+    plain, _ = provisioned(tmp_path / "plain")
+    ordinary = runtime.runtime_environment(plain)
+    assert "MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL" not in ordinary
+    assert "MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL" not in ordinary
+    assert "MEMORY_WORLDS_SEMANTIC_ORIGIN" not in ordinary
+    configured, _ = provisioned(
+        tmp_path / "semantic",
+        semantic={
+            "embedding_model": "fixture-embed",
+            "verifier_model": "fixture-verify",
+        },
+    )
+    environment = runtime.runtime_environment(configured)
+    assert environment["MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL"] == "fixture-embed"
+    assert environment["MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL"] == "fixture-verify"
+    assert environment["MEMORY_WORLDS_SEMANTIC_ORIGIN"] == "http://127.0.0.1:11434"
+    assert "synthetic-graph-key" not in environment.values()
+    assert "ambient-extractor" not in environment.values()
+    assert "ambient-embedder" not in environment.values()
+    assert "ambient-semantic" not in environment.values()

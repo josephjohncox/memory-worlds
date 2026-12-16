@@ -18,6 +18,8 @@ from .models import (
     ScopeFlow,
     ScopeSelection,
     SearchRequest,
+    SourceGetRequest,
+    SourceOpen,
     World,
 )
 from .mounts import MountView
@@ -85,11 +87,13 @@ def create_mcp(url: str, token: str):
         """Bind authorized reads and one write target. This does not grant or delegate access."""
         with Client(url, token) as client:
             return client.bind_context(
-                BindContext(
-                    read_scopes=read_scopes,
-                    write_scope=write_scope,
-                    agent_id=agent_id,
-                    run_id=run_id,
+                BindContext.model_validate(
+                    {
+                        "read_scopes": read_scopes,
+                        "write_scope": write_scope,
+                        "agent_id": agent_id,
+                        "run_id": run_id,
+                    }
                 )
             )
 
@@ -159,16 +163,30 @@ def create_mcp(url: str, token: str):
         """Search explicitly selected authorized worlds, retaining source attribution."""
         with Client(url, token) as client:
             return client.search(
-                SearchRequest(
-                    world_ids=world_ids,
-                    scope_id=scope_id,
-                    scopes=scopes or [],
-                    include_entities=include_entities,
-                    query=query,
-                    limit=limit,
-                    mode="graph" if graph else "source",
+                SearchRequest.model_validate(
+                    {
+                        "world_ids": world_ids,
+                        "scope_id": scope_id,
+                        "scopes": scopes or [],
+                        "include_entities": include_entities,
+                        "query": query,
+                        "limit": limit,
+                        "mode": "graph" if graph else "source",
+                    }
                 )
             )
+
+    @mcp.tool()
+    def memory_get(
+        id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")],
+        scopes: Annotated[list[ScopeSelection], Field(min_length=1, max_length=50)],
+    ) -> SourceOpen:
+        """Open a local source in explicit read scopes and report if it was replaced."""
+        try:
+            with Client(url, token) as client:
+                return client.get_source(SourceGetRequest(id=id, scopes=scopes))
+        except Exception:
+            raise RuntimeError("Memory source is unavailable in the selected scopes") from None
 
     @mcp.tool()
     def memory_capture(
@@ -184,13 +202,15 @@ def create_mcp(url: str, token: str):
         with Client(url, token) as client:
             receipt = client.capture(
                 world_id,
-                EpisodeInput(
-                    scope_id=scope_id,
-                    context_id=context_id,
-                    source_id=source_id,
-                    content=content,
-                    occurred_at=occurred_at,
-                    project=project,
+                EpisodeInput.model_validate(
+                    {
+                        "scope_id": scope_id,
+                        "context_id": context_id,
+                        "source_id": source_id,
+                        "content": content,
+                        "occurred_at": occurred_at,
+                        "project": project,
+                    }
                 ),
             )
             return receipt
@@ -209,12 +229,14 @@ def create_mcp(url: str, token: str):
         with Client(url, token) as client:
             return client.publish(
                 world_id,
-                Publication(
-                    source_id=source_id,
-                    content=content,
-                    occurred_at=occurred_at,
-                    project=project,
-                    context_id=context_id,
+                Publication.model_validate(
+                    {
+                        "source_id": source_id,
+                        "content": content,
+                        "occurred_at": occurred_at,
+                        "project": project,
+                        "context_id": context_id,
+                    }
                 ),
                 scope_id=scope_id,
             )

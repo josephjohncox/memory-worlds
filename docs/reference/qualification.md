@@ -45,6 +45,58 @@ scripted decisions; the second fabricates excerpts that are absent from the
 source. This demonstrates that the evaluator detects failures rather than merely
 repeating a successful fixture. Review corpus changes with their labels.
 
+## Suggestion review
+
+```sh
+mise run qualify:curation -- --output /tmp/curation-rules.json
+mise run qualify:curation -- --ollama-model YOUR_LOCAL_MODEL --output /tmp/curation-shadow.json
+```
+
+The default run checks deterministic rules against 22 synthetic cases, including
+explicit markers and natural phrasing. It does not call a model or read notes.
+
+With `--ollama-model`, the runner also compares rules and an explicitly selected
+local model on a separate nine-case fixture without markers. The shadow report
+counts missed suggestions, false suggestions, wrong labels, and failed requests.
+The small fixture is for comparison, not a threshold for deployment or automatic
+saving.
+
+## Explicit source recall
+
+```sh
+mise run qualify:recall -- --output /tmp/recall.json
+mise run qualify:recall -- --ollama-model nemotron-3-nano:4b --output /tmp/recall-pairs.json
+```
+
+The runner starts a disposable SQLite journal and calls the HTTP API in process.
+It uses synthetic notes only. The frozen fixture covers exact terms, paraphrases,
+questions without an answer, stale revisions, similar notes in other authorized
+scopes, and denial of a private scope. Gates check that recall cannot disclose
+hidden notes or revive superseded notes. The receipt reports ranking and false
+hits separately. It records the fixture hash so results identify the exact cases.
+
+The optional comparison uses an already installed local Ollama model. Select a
+model and disable Ollama cloud features before the run. Both arms get the same
+edit task, model settings, and output schema. In the recall arm the runner makes
+an explicit, fixed query and opens at most two originals. The no-memory arm gets
+no notes. An executable oracle checks the final configuration and fields that
+must not change. Model output can change only allowlisted scalar values. The
+receipt reports rescues, regressions, token counts, requests, and wall time.
+Invalid solver output counts as a failure. Transport errors are inconclusive.
+
+A local run with `nemotron-3-nano:4b` solved 4 of 8 tasks without memory and 8 of 8
+with explicit recall, with no observed regressions. The median was 561 ms without
+recall and 589 ms with it. The recall arm used 1,976 input tokens across 8 model
+requests, versus 1,316 without recall. One of two paraphrases missed. One probe
+for protected information returned unrelated *authorized* hits. The explicit
+attempts to search and open the denied scope both returned `403`.
+
+These are fixed, synthetic configuration edits, not autonomous repository work
+or a production performance estimate. The protocol borrows dated histories and
+abstention from [LongMemEval](https://arxiv.org/abs/2410.10813), and matched coding
+outcomes from [SWE-ContextBench](https://arxiv.org/abs/2602.08316v2). It does not
+claim comparable benchmark scores or justify automatic injection.
+
 ## Isolated kind cluster and OIDC
 
 ```sh

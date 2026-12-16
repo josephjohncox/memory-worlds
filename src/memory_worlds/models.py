@@ -1,3 +1,4 @@
+import unicodedata
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -79,8 +80,7 @@ class CreateToken(Model):
     admin: bool = False
 
 
-class EpisodeInput(Model):
-    scope_id: UUID | None = None
+class EpisodeFields(Model):
     context_id: UUID | None = None
     source_id: str = Field(min_length=1, max_length=500)
     content: str = Field(min_length=1, max_length=200_000)
@@ -102,11 +102,17 @@ class EpisodeInput(Model):
         return value
 
 
+class EpisodeInput(EpisodeFields):
+    scope_id: UUID | None = None
+
+
 class ImportBatch(Model):
     episodes: list[EpisodeInput] = Field(min_length=1, max_length=MAX_IMPORT_EPISODES)
 
 
-class Episode(EpisodeInput):
+class Episode(EpisodeFields):
+    """Stored episode. Scope is required; capture input may omit it."""
+
     scope_id: UUID
     id: str
     world_id: str
@@ -121,6 +127,12 @@ class Episode(EpisodeInput):
     projection_state: Literal["disabled", "pending", "processing", "projected", "unknown"]
 
 
+class SourceOpen(Episode):
+    """Flat opened source. superseded_by is the immediate replacement, if any."""
+
+    superseded_by: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
 class Receipt(Model):
     episode: Episode
     replayed: bool = False
@@ -132,6 +144,7 @@ class SearchRequest(Model):
     limit: int = Field(default=10, ge=1, le=100)
     mode: Literal["source", "graph"] = "graph"
     include_entities: bool = False
+    include_superseded: bool = Field(default=False, strict=True)
     scope_id: UUID | None = None
     scopes: list["ScopeSelection"] = Field(default_factory=list, max_length=50)
 
@@ -141,7 +154,93 @@ class SearchRequest(Model):
             raise ValueError("Select at least one world or scope")
         if self.scope_id is not None and self.scopes:
             raise ValueError("Use scope_id or scopes, not both")
+        if len(self.world_ids) + len(self.scopes) > 50:
+            raise ValueError("Select at most 50 worlds and scopes in total")
+        if self.include_superseded and self.mode != "source":
+            raise ValueError("include_superseded is valid only for source search")
         return self
+
+
+class SourceHit(Model):
+    """Bounded lexical hit. The original episode stays behind an authorized read."""
+
+    record_type: Literal["source"] = "source"
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    source_id: str = Field(min_length=1, max_length=500)
+    world_id: Identifier
+    authority_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scope_id: UUID
+    occurred_at: AwareDatetime
+    world_name: str = Field(min_length=1, max_length=200)
+    scope_name: str = Field(min_length=1, max_length=200)
+    snippet: str = Field(max_length=320)
+    superseded_by: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
+class SourceSearchResponse(Model):
+    mode: Literal["source"]
+    state: Literal["matched", "no_match", "no_terms", "partial"]
+    results: list[SourceHit]
+    worlds: list["World"]
+    building_scopes: list["ScopeSelection"] = Field(default_factory=list, max_length=50)
+
+
+class MeaningRequest(Model):
+    """Explicit scopes only. Aliases and keyword fallback are not part of this request."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    scopes: list["ScopeSelection"] = Field(min_length=1, max_length=8)
+
+    @field_validator("query")
+    @classmethod
+    def nonblank_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        if any(ord(char) < 32 and char not in "\t\n" or ord(char) == 127 for char in value):
+            raise ValueError("query contains an unsupported character")
+        if any(0x202A <= ord(char) <= 0x202E or 0x2066 <= ord(char) <= 0x2069 for char in value):
+            raise ValueError("query contains an unsupported character")
+        return value
+
+    @model_validator(mode="after")
+    def distinct_scopes(self):
+        keys = [(item.world_id, item.scope_id) for item in self.scopes]
+        if len(keys) != len(set(keys)):
+            raise ValueError("scopes must be distinct")
+        return self
+
+
+def readable_meaning_quote(value: str) -> bool:
+    return (
+        1 <= len(value) <= 320
+        and any(char.isalnum() for char in value)
+        and all(
+            char in "\t\n" or unicodedata.category(char) not in {"Cc", "Cf", "Cs"} for char in value
+        )
+    )
+
+
+class MeaningResponse(Model):
+    """One exact current span, or no support. Never a nearest suggestion."""
+
+    state: Literal["supported", "no_support"]
+    hit: SourceHit | None = None
+
+    @model_validator(mode="after")
+    def one_current_span(self):
+        if (self.state == "supported") != (self.hit is not None):
+            raise ValueError("supported meaning returns exactly one hit")
+        if self.hit is not None and (
+            self.hit.superseded_by is not None or not readable_meaning_quote(self.hit.snippet)
+        ):
+            raise ValueError("a meaning hit must be one current exact span")
+        return self
+
+
+class GraphSearchResponse(Model):
+    mode: Literal["graph"]
+    results: list[dict[str, Any]]
+    worlds: list["World"]
 
 
 class Publication(Model):
@@ -170,6 +269,46 @@ class ScopeOperation(StrEnum):
 class ScopeSelection(Model):
     world_id: Identifier
     scope_id: UUID
+
+
+class SourceGetRequest(Model):
+    """Open one local episode. Scopes are explicit; this request does not discover them."""
+
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scopes: list[ScopeSelection] = Field(min_length=1, max_length=50)
+
+
+class SourceSupersede(Model):
+    """Canonical episode IDs. The older source stays unchanged; only the link is new."""
+
+    old_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    replacement_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+    @model_validator(mode="after")
+    def distinct_ids(self):
+        if self.old_id == self.replacement_id:
+            raise ValueError("A source cannot supersede itself")
+        return self
+
+
+class SourceRevision(Model):
+    old_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    replacement_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    actor_id: str = Field(min_length=1, max_length=100)
+    superseded_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def distinct_ids(self):
+        if self.old_id == self.replacement_id:
+            raise ValueError("A source cannot supersede itself")
+        return self
+
+
+class SourceSupersedeReceipt(Model):
+    """Immutable link. An exact replay returns the original row and replayed=true."""
+
+    revision: SourceRevision
+    replayed: bool = False
 
 
 class ScopeFlow(Model):

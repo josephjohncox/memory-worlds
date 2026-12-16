@@ -147,6 +147,31 @@ without starting a daemon or calling a model. Repeated apply reuses recorded
 identities and secrets. See the [configuration reference](reference/setup.md#configuration)
 for path rules, adoption and supported changes.
 
+## Review personal memory suggestions
+
+The wizard defaults to private suggestions for the personal Pi profile. Choose
+**no** at the suggestion prompt to leave them off. The rules run locally without
+a model. They do not save notes, publish them, or add them to prompts.
+
+1. Start Pi with the generated personal profile.
+2. Send `Across my projects, use UTC for timestamps in logs.` as a normal message.
+3. When the footer shows a suggestion, run `/memory suggestions`.
+4. To save one, run `/memory remember ID`.
+
+For an existing setup, add `[curation]` with `mode = "rules"` to enable suggestions,
+or remove the section to disable them. Review with `setup plan`. Stop the daemon,
+apply the configuration, then start it again and reopen Pi. Setup retains the
+source journal and credentials. See the [setup reference](reference/setup.md#suggestion-review)
+and [Pi rules](reference/pi.md#review-only-curation-suggestions).
+
+## Optional local meaning for short notes
+
+Leave this off unless you want one explicit read against a small set of current
+notes on the local SQLite daemon. It does not run at startup, index in the
+background, or replace keyword search. Add `[semantic]` with both a local
+embedding model and a local verifier model, then restart the daemon. See
+[local short-note meaning](reference/setup.md#local-short-note-meaning).
+
 ## Add corporate shared memory
 
 Choose hybrid mode before first apply, or start from the

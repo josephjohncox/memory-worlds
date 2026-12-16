@@ -17,6 +17,25 @@ The daemon lock prevents another local process from opening the same authority
 as a second server. Keep the directory on a local filesystem, outside a sync
 folder or network filesystem.
 
+Each scope journal is the durable source. The first explicit keyword search
+builds a contentless FTS5 index inside each selected SQLite journal. The index
+stores tokens, not a second copy of episode text. It is excluded from authority
+backups and rebuilds from visible episodes after restore. The first search
+commits progress in small batches and releases the writer lock between them.
+For a large journal, the service can return `503`; repeat the search to resume
+from the last batch. A warm search ranks matches without scanning the journal.
+
+Keyword search requires SQLite 3.42 or newer with FTS5 and JSON functions. It
+uses both SQLite `secure_delete` and FTS5 `secure-delete` so lifecycle erasure
+removes indexed tokens as well as source text. Unselected scope files are not
+opened. PostgreSQL ranks authorized visible rows with its built-in `simple`
+text-search configuration, without creating an additional index. Each API
+process admits at most four PostgreSQL source reads at a time, including open
+requests. It rejects excess reads with `503` rather than queueing them in the
+connection pool. Once it has a connection, each SQL statement gets the remaining
+part of a two-second request budget. If a client disconnects, its worker keeps
+its slot until the database stops and the transaction unwinds.
+
 The journals are:
 
 | Journal | Contents |

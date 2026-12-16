@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from memory_worlds.errors import Conflict, MemoryError
 from memory_worlds.setup_cli import plan_setup, validate_setup
-from memory_worlds.setup_config import SetupConfig, load_config, save_config
+from memory_worlds.setup_config import SetupConfig, config_bytes, load_config, save_config
 from memory_worlds.setup_files import (
     ensure_private_dir,
     load_state,
@@ -61,8 +61,34 @@ def test_offline_roundtrip_and_plan_do_not_initialize_or_contact_provider(tmp_pa
     plan = plan_setup(config)
     assert plan["models"]["extraction"]["model"] == "extractor"
     assert plan["local"]["journal"] == "SQLite"
+    assert config.data_dir is not None and config.state_dir is not None
     assert not config.data_dir.exists()
     assert not config.state_dir.exists()
+
+
+def test_omitted_directories_use_the_instance_without_provisioning(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    values = configuration(tmp_path).model_dump(exclude={"data_dir", "state_dir"})
+    config = SetupConfig.model_validate(values | {"instance": "isolated"})
+    assert config.data_dir == tmp_path / ".local/share/memory-worlds/isolated"
+    assert config.state_dir == tmp_path / ".local/state/memory-worlds/isolated"
+    assert not config.data_dir.exists() and not config.state_dir.exists()
+
+
+def test_invalid_instance_with_omitted_directories_is_a_validation_error(tmp_path):
+    path = tmp_path / "setup.toml"
+    path.write_text("""instance = "../invalid"
+[extraction]
+provider = "openai-compatible"
+model = "fixture"
+base_url = "http://127.0.0.1:9999"
+[embedding]
+provider = "openai-compatible"
+model = "fixture"
+base_url = "http://127.0.0.1:9999"
+""")
+    with pytest.raises(MemoryError, match="TOML does not satisfy"):
+        load_config(path)
 
 
 def test_relative_paths_are_resolved_at_config_not_process_directory(tmp_path, monkeypatch):
@@ -310,6 +336,7 @@ def test_setup_lock_rejects_hard_links_without_modifying_aliased_file(tmp_path):
     victim = tmp_path / "unrelated"
     victim.write_bytes(b"do not modify\n")
     victim.chmod(0o600)
+    assert config.state_dir is not None
     ensure_private_dir(config.state_dir)
     os.link(victim, config.path("setup.lock"))
     with pytest.raises(MemoryError, match="hard link"):
@@ -320,6 +347,7 @@ def test_setup_lock_rejects_hard_links_without_modifying_aliased_file(tmp_path):
 
 def test_lock_exclusion_and_readonly_missing_state(tmp_path):
     config = configuration(tmp_path)
+    assert config.state_dir is not None
     with pytest.raises(MemoryError):
         load_state(config)
     assert not config.state_dir.exists()
@@ -401,3 +429,77 @@ def test_daemon_lock_never_truncates_an_aliased_or_special_file(tmp_path, kind):
         with DaemonLock(data):
             pass
     assert victim.read_text() == "unrelated content"
+
+
+def test_curation_has_one_setup_serialization_and_strict_settings(tmp_path):
+    config = configuration(tmp_path)
+    payload = config.model_dump(mode="json")
+    assert "curation" not in payload
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert config.digest == digest
+    assert "[curation]" not in config_bytes(config).decode()
+    selected = configuration(tmp_path, curation={"mode": "rules"})
+    assert selected.model_dump(mode="json")["curation"]["mode"] == "rules"
+    assert selected.digest != config.digest
+    assert "[curation]" in config_bytes(selected).decode()
+    location = tmp_path / "setup.toml"
+    save_config(selected, location)
+    assert load_config(location).digest == selected.digest
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            curation={"mode": "rules", "agent": "editor", "project": "memory-worlds"},
+        )
+    with pytest.raises(ValidationError):
+        configuration(tmp_path, curation={"mode": "rules", "model": "fixture-local"})
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            curation={
+                "mode": "ollama",
+                "model": "fixture-local",
+                "origin": "http://localhost:11434",
+            },
+        )
+    with pytest.raises(ValidationError):
+        configuration(tmp_path, curation={"mode": "ollama", "model": "llama3:cloud"})
+
+
+def test_semantic_setup_is_absent_until_both_local_models_are_selected(tmp_path):
+    config = configuration(tmp_path)
+    assert config.semantic is None
+    assert "semantic" not in config.model_dump(mode="json")
+    assert "[semantic]" not in config_bytes(config).decode()
+    selected = configuration(
+        tmp_path,
+        semantic={"embedding_model": "fixture-embed", "verifier_model": "fixture-verify"},
+    )
+    assert selected.semantic is not None
+    assert selected.semantic.origin == "http://127.0.0.1:11434"
+    rendered = config_bytes(selected).decode()
+    assert "[semantic]" in rendered
+    assert "api_key" not in rendered
+    location = tmp_path / "setup.toml"
+    save_config(selected, location)
+    assert load_config(location).digest == selected.digest
+    with pytest.raises(ValidationError):
+        configuration(tmp_path, semantic={"embedding_model": "fixture-embed"})
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            semantic={
+                "embedding_model": "fixture-embed",
+                "verifier_model": "llama3:cloud",
+            },
+        )
+    with pytest.raises(ValidationError):
+        configuration(
+            tmp_path,
+            semantic={
+                "embedding_model": "fixture-embed",
+                "verifier_model": "fixture-verify",
+                "origin": "http://10.1.2.3:11434",
+            },
+        )

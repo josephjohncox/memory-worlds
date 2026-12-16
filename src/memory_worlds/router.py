@@ -3,16 +3,18 @@
 import asyncio
 import hashlib
 import json
+from uuid import UUID
 
 import httpx
 from pydantic import ValidationError
 
 from .errors import Forbidden, MemoryError, NotFound, Unavailable
-from .models import Episode, EpisodeInput, Principal, Receipt, World, WorldKind
+from .models import EpisodeInput, Principal, Receipt, SourceHit, World, WorldKind
 from .mounts import MountConfig, MountRole, MountView
 from .outbox import PublicationOutbox, RoutedPublication, RouterSearch
 from .persistence import LeaseLost
 from .scopes import world_shared_scope_id
+from .source_index import lexical_terms
 
 
 class RemoteFailure(Exception):
@@ -107,6 +109,9 @@ class WorldRouter:
     async def search(self, principal: Principal, request: RouterSearch):
         # Resolve/authorize every mount before sending any remote request.
         selected = [self.mount(principal, mid) for mid in dict.fromkeys(request.mount_ids)]
+        source_mode = request.mode == "source"
+        if source_mode and not lexical_terms(request.query):
+            return {"results": [], "failures": [], "complete": True, "state": "no_terms"}
         semaphore = asyncio.Semaphore(4)
 
         async def query(mount):
@@ -132,12 +137,18 @@ class WorldRouter:
                     or not isinstance(body.get("results"), list)
                 ):
                     raise RemoteFailure("remote_protocol_error")
+                state = body.get("state")
+                if source_mode and state not in ("matched", "no_match", "no_terms", "partial"):
+                    raise RemoteFailure("remote_protocol_error")
+                if source_mode and state in ("no_match", "no_terms") and body["results"]:
+                    raise RemoteFailure("remote_protocol_error")
                 results = []
                 for raw in body["results"][: request.limit]:
                     if request.mode == "source":
-                        episode = Episode.model_validate(raw)
-                        row = episode.model_dump(mode="json")
-                        row["record_type"] = "source"
+                        hit = SourceHit.model_validate(raw)
+                        if hit.authority_id != mount.authority_id:
+                            raise RemoteFailure("remote_authority_mismatch")
+                        row = hit.model_dump(mode="json")
                     else:
                         if not isinstance(raw, dict) or not isinstance(raw.get("fact"), str):
                             raise RemoteFailure("remote_protocol_error")
@@ -152,6 +163,8 @@ class WorldRouter:
                         raise RemoteFailure("remote_scope_mismatch")
                     row.update(mount_id=mount.id, authority_id=mount.authority_id)
                     results.append(row)
+                if source_mode and state == "partial":
+                    return results, {"mount_id": mount.id, "error": "remote_index_building"}
                 return results, None
             except RemoteFailure as error:
                 return [], {"mount_id": mount.id, "error": error.code}
@@ -163,7 +176,20 @@ class WorldRouter:
         replies = await asyncio.gather(*(query(mount) for mount in selected))
         results = [result for rows, _ in replies for result in rows]
         failures = [error for _, error in replies if error is not None]
-        return {"results": results[: request.limit], "failures": failures, "complete": not failures}
+        response = {
+            "results": results[: request.limit],
+            "failures": failures,
+            "complete": not failures,
+        }
+        if source_mode:
+            if failures:
+                partial = len(failures) < len(selected) or any(
+                    row["error"] == "remote_index_building" for row in failures
+                )
+                response["state"] = "partial" if partial else "unavailable"
+            else:
+                response["state"] = "matched" if results else "no_match"
+        return response
 
     def publish(self, principal: Principal, request: RoutedPublication):
         mount = self.mount(principal, request.destination_mount_id, publish=True)
@@ -197,7 +223,7 @@ class WorldRouter:
                 expected = EpisodeInput(
                     **payload,
                     source_type="publication",
-                    scope_id=world_shared_scope_id(mount.authority_id, row["world_id"]),
+                    scope_id=UUID(world_shared_scope_id(mount.authority_id, row["world_id"])),
                 )
                 actual = EpisodeInput.model_validate(
                     receipt.episode.model_dump(include=set(EpisodeInput.model_fields))

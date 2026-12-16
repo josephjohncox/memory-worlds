@@ -22,6 +22,10 @@ model = "YOUR_EMBEDDING_MODEL"
 base_url = "http://127.0.0.1:11434/v1"
 batch_size = 1
 
+# Suggestions are enabled only in the generated personal Pi profile.
+[curation]
+mode = "rules"
+
 [corporate]
 url = "https://memory.example.com"
 issuer = "https://company.okta.com/oauth2/default"

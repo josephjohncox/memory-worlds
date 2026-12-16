@@ -108,7 +108,7 @@ class ModelHandler(BaseHTTPRequestHandler):
     operations = {"chat": 0, "embedding": 0}
     lock = threading.Lock()
 
-    def log_message(self, *_args):
+    def log_message(self, format, *args):
         pass
 
     def do_POST(self):

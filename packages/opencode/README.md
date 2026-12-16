@@ -61,9 +61,14 @@ when embedding a configured factory in your own integration.
 | Tool | Behavior |
 | --- | --- |
 | `memory_discover` | Lists authorized worlds and mounts; optionally lists visible scopes |
-| `memory_search` | Searches only the profile's `readScopes`, using graph or source retrieval |
+| `memory_search` | Searches only the profile's `readScopes`. `mode=graph` (default) returns facts; `mode=source` returns bounded ranked snippets with episode ID, timestamp and scope, never the full original |
 | `memory_capture_private` | Captures explicit text into the fixed `writeScope`, after checking its private scope kind |
 | `memory_status` | Reports the current identity and fixed scope selections |
+
+Source search reads only current notes: a note a newer private note replaced (in
+Pi, with `/memory supersede`) is omitted. OpenCode never requests superseded
+history, never creates the link, and rejects any source hit that names a
+replacement as an invalid response.
 
 Private capture requires an `agent-persistent` or `invocation-private` scope. It
 records the OpenCode session, message and agent identifiers as attribution.

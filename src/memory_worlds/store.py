@@ -35,6 +35,11 @@ from memory_worlds.models import (
     Receipt,
     Role,
     ScopeKind,
+    SourceHit,
+    SourceOpen,
+    SourceRevision,
+    SourceSupersede,
+    SourceSupersedeReceipt,
     UpdateAlias,
     World,
     WorldKind,
@@ -54,6 +59,18 @@ _ID = re.compile(r"^[a-zA-Z0-9_-]{1,100}$")
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _revision_receipt(row, *, replayed: bool) -> SourceSupersedeReceipt:
+    return SourceSupersedeReceipt(
+        revision=SourceRevision(
+            old_id=row["old_episode_id"],
+            replacement_id=row["replacement_id"],
+            actor_id=row["actor_id"],
+            superseded_at=datetime.fromisoformat(row["superseded_at"]),
+        ),
+        replayed=replayed,
+    )
 
 
 def _canonical(value: dict) -> str:
@@ -499,6 +516,8 @@ class MemoryStore(ScopedStore):
                     admin=False,
                 )
                 self._principal(db, principal)
+            else:
+                principal = None
             if group_mappings:
                 if issued_at is None:
                     raise Unauthorized("Mapped identity groups require a signed issued-at time")
@@ -581,7 +600,7 @@ class MemoryStore(ScopedStore):
                     text(f"INSERT INTO {self._table(db, 'memberships')} VALUES (:p0,:p1,:p2,:p3)"),
                     {"p0": user_id, "p1": world_id, "p2": role.value, "p3": "oidc:" + issuer},
                 )
-            if session is not None:
+            if principal is not None:
                 return principal
             credential_id = uuid4().hex
             agent_id = "oidc"
@@ -706,7 +725,9 @@ class MemoryStore(ScopedStore):
                 .mappings()
                 .fetchone()
             )
-        return self._hydrate(row)
+            if row is None:
+                raise NotFound("World not found")
+            return self._hydrate(row)
 
     def _authorized(
         self, db: Connection, principal: Principal, world_id: str, write: bool = False
@@ -800,6 +821,8 @@ class MemoryStore(ScopedStore):
                 .mappings()
                 .fetchone()
             )
+        if projection is None:
+            raise NotFound("Source projection is missing")
         return World(
             **dict(row),
             generation=projection["generation"],
@@ -973,6 +996,8 @@ class MemoryStore(ScopedStore):
             .mappings()
             .fetchone()
         )
+        if row is None:
+            raise Conflict("Captured episode is missing")
         return Receipt(episode=self._episode(row, world_id))
 
     def capture(
@@ -1042,30 +1067,107 @@ class MemoryStore(ScopedStore):
         limit: int = 10,
         scope_id=None,
         scopes=None,
-    ) -> list[Episode]:
-        if not 1 <= limit <= 100:
-            raise ValueError("Search limit must be between 1 and 100")
-        selections = [(world_id, scope_id) for world_id in world_ids]
-        selections.extend((selection.world_id, selection.scope_id) for selection in (scopes or []))
-        selected = set()
-        with self._control() as db:
-            self._principal(db, principal)
-            for world_id, sid in selections:
-                scope = self._scope_authorized(db, principal, world_id, sid)
-                selected.add((world_id, scope["id"]))
-        words = query.casefold().split()
-        if not words:
-            return []
-        matches = []
-        for world_id, sid in selected:
-            with self._world_db(world_id, sid) as db:
-                table = self._table(db, "episodes")
-                statement = select(table).where(lifecycle.visible_clause(self, db, table))
-                for row in db.execute(statement.order_by(table.c.sequence.desc())).mappings():
-                    content = json.loads(row["payload"])["content"].casefold()
-                    if all(word in content for word in words):
-                        matches.append(self._episode(row, world_id))
-        return sorted(matches, key=lambda episode: episode.received_at, reverse=True)[:limit]
+        include_superseded: bool = False,
+    ) -> list[SourceHit]:
+        from .source_index import search_sources
+
+        return search_sources(
+            self,
+            principal,
+            world_ids,
+            query,
+            limit,
+            scope_id=scope_id,
+            scopes=scopes,
+            include_superseded=include_superseded,
+        )
+
+    def get_source(self, principal: Principal, episode_id: str, scopes) -> SourceOpen:
+        """Read one visible episode from explicitly submitted scopes only."""
+        from .source_index import read_source
+
+        return read_source(self, principal, episode_id, scopes)
+
+    def supersede_source(
+        self, principal: Principal, world_id: str, scope_id, request: SourceSupersede
+    ) -> SourceSupersedeReceipt:
+        """Record an immutable replacement link for one private scope.
+
+        Both episodes must be visible and attributable to the caller, who needs
+        read and write on that same agent-persistent or invocation-private scope.
+        The episode text, projection jobs, and graph are left unchanged. Ordinary
+        keyword search then omits the older episode. Erasing the replacement does
+        not restore it, and an erased or retracted episode still cannot be opened.
+        Historical Graphiti relationships are outside this link.
+        """
+        with self._control() as control:
+            scope = self._scope_authorized(control, principal, world_id, scope_id, "read")
+            self._scope_authorized(control, principal, world_id, scope["id"], "write")
+            if scope["kind"] not in {
+                ScopeKind.AGENT_PERSISTENT.value,
+                ScopeKind.INVOCATION_PRIVATE.value,
+            }:
+                raise Forbidden(
+                    "Source supersede requires an agent-persistent or invocation-private scope"
+                )
+            with self._world_db(world_id, scope["id"]) as db, self._transaction(db):
+                return self._link_revision(db, principal, request)
+
+    def _link_revision(self, db, principal: Principal, request: SourceSupersede):
+        revisions = self._table(db, "source_revisions")
+        existing = (
+            db.execute(select(revisions).where(revisions.c.old_episode_id == request.old_id))
+            .mappings()
+            .first()
+        )
+        episodes = self._table(db, "episodes")
+        visible = lifecycle.visible_clause(self, db, episodes)
+        rows = {
+            row["id"]: row
+            for row in db.execute(
+                select(episodes).where(
+                    episodes.c.id.in_([request.old_id, request.replacement_id]),
+                    visible,
+                )
+            ).mappings()
+        }
+        if request.old_id not in rows or request.replacement_id not in rows:
+            raise NotFound("Source not found")
+        if any(
+            rows[item]["actor_id"] != principal.user_id
+            for item in (request.old_id, request.replacement_id)
+        ):
+            raise Forbidden("Source supersede requires episodes attributable to the caller")
+        if existing is not None:
+            if existing["actor_id"] != principal.user_id:
+                raise Forbidden("Source supersede replay requires the original actor")
+            if existing["replacement_id"] != request.replacement_id:
+                raise Conflict("An episode already has a different replacement")
+            return _revision_receipt(existing, replayed=True)
+        current_link = db.execute(
+            select(revisions.c.replacement_id).where(
+                revisions.c.old_episode_id == request.replacement_id
+            )
+        ).scalar()
+        # A replacement must be current. Every possible cycle would need an
+        # outgoing link from the replacement, so no chain walk is required.
+        if current_link is not None:
+            raise Conflict("A superseded episode cannot replace another source or form a cycle")
+        now = _now()
+        db.execute(
+            revisions.insert().values(
+                old_episode_id=request.old_id,
+                replacement_id=request.replacement_id,
+                actor_id=principal.user_id,
+                superseded_at=now,
+            )
+        )
+        stored = (
+            db.execute(select(revisions).where(revisions.c.old_episode_id == request.old_id))
+            .mappings()
+            .one()
+        )
+        return _revision_receipt(stored, replayed=False)
 
     def snapshot(self, principal: Principal, world_id: str, scope_id=None) -> dict:
         world = self.get_world(principal, world_id, scope_id=scope_id)

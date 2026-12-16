@@ -77,9 +77,9 @@ created=true
 "$kind_bin" create cluster --name "$cluster" --config "$root/deploy/kind/cluster.yaml" \
   --kubeconfig "$kubeconfig" --wait 180s --retain
 "$kind_bin" load docker-image --name "$cluster" "$image"
-graph_image='falkordb/falkordb-server:6.0.0@sha256:09928c7f8335147f13eec1d686e10a5a9a5a53f2e6df520f2847f94cb7e14925'
-docker pull "$graph_image"
-"$kind_bin" load docker-image --name "$cluster" "$graph_image"
+# Let the node pull the digest-pinned FalkorDB image in the manifests. Exporting
+# a locally pulled platform from its multi-platform index can give kind an
+# archive that references layers for other platforms that Docker never pulled.
 kube=("$kubectl_bin" --kubeconfig "$kubeconfig" --context "$context")
 "${kube[@]}" apply -f "$root/deploy/k8s/base/namespace.yaml"
 python3 -c 'import secrets,sys; open(sys.argv[1], "w").write(secrets.token_hex(32))' "$state/falkordb-password"

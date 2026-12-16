@@ -125,13 +125,214 @@ test("search rejects unexpected remote mounts", async () => {
 });
 
 test("source evidence cannot be mislabeled as graph retrieval", async () => {
-  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", worlds: [world], results: [{ ...selection, content: "lexical evidence" }] }));
+  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [world], results: [{ ...selection, content: "lexical evidence" }] }));
   await assert.rejects(client.searchScopes([selection], "word", "graph", 5), /mode mismatch/);
 });
 
 test("local results outside the explicit selected world and scope are rejected", async () => {
-  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", worlds: [world, { ...world, id: "other" }], results: [{ ...selection, world_id: "other", content: "out-of-scope" }] }));
+  const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [world, { ...world, id: "other" }], results: [{ ...selection, world_id: "other", content: "out-of-scope" }] }));
   await assert.rejects(client.searchScopes([selection], "word", "source", 5), /unselected scope/);
+});
+
+const authority = "a".repeat(32), episodeId = "0123456789abcdef0123456789abcdef";
+const sourceWorld = { ...world, authority_id: authority };
+const sourceRow = { record_type: "source", id: episodeId, source_id: "note-1", world_id: "private", authority_id: authority, scope_id: selection.scope_id, occurred_at: "2026-05-01T10:00:00Z", world_name: "Private", scope_name: "Notes", snippet: "\u2026lexical evidence\u2026", superseded_by: null };
+const sourceReply = row => reply({ mode: "source", state: "matched", building_scopes: [], worlds: [sourceWorld], results: [row] });
+
+test("source search accepts only the bounded current SourceHit", async () => {
+  const ok = new MemoryWorldsClient("http://localhost", async () => "secret", async () => sourceReply(sourceRow));
+  const found = await ok.searchScopes([selection], "lexical", "source", 5);
+  assert.equal(found.results[0].id, episodeId);
+  assert.equal(found.results[0].snippet, sourceRow.snippet);
+  const rejected = [
+    { ...sourceRow, content: "full old episode text" },
+    { ...sourceRow, metadata: {} },
+    { ...sourceRow, snippet: "x".repeat(321) },
+    { ...sourceRow, snippet: "" },
+    { ...sourceRow, id: "short" },
+    { ...sourceRow, id: episodeId.toUpperCase() },
+    { ...sourceRow, authority_id: "b".repeat(32) },
+    { ...sourceRow, occurred_at: "2026-05-01T10:00:00" },
+    { ...sourceRow, extra: 1 },
+    { ...sourceRow, scope_name: undefined },
+    { ...world, ...selection, id: episodeId, record_type: "source", content: "old Episode", source_id: "s", sequence: 1, digest: "d" },
+  ];
+  for (const row of rejected) {
+    const client = new MemoryWorldsClient("http://localhost", async () => "secret", async () => sourceReply(row));
+    await assert.rejects(client.searchScopes([selection], "lexical", "source", 5), /Source hit|Invalid|Invalid Memory Worlds response/);
+  }
+});
+
+test("mounted source hits use the same strict SourceHit plus the mount", async () => {
+  const mounted = { ...sourceRow, mount_id: "team" };
+  const reply1 = row => async () => reply({ results: [row], failures: [], complete: true, state: "matched" });
+  const ok = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(mounted)).searchMounts(["team"], "word", "source", 5);
+  assert.equal(ok.complete, true);
+  assert.equal(ok.results[0].mount_id, "team");
+  for (const row of [sourceRow, { ...mounted, content: "full" }, { ...mounted, snippet: "y".repeat(321) }]) {
+    const result = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(row)).searchMounts(["team"], "word", "source", 5);
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.results, []);
+  }
+});
+
+test("getSource sends only explicit scopes and verifies the returned episode", async () => {
+  const requests = [];
+  const episode = { ...world, ...selection, id: episodeId, content: "the original", occurred_at: "2026-05-01T10:00:00Z", source_id: "note-1", sequence: 1, digest: "d", superseded_by: null };
+  const make = body => new MemoryWorldsClient("http://localhost", async () => "secret", async (url, options) => { requests.push({ url, body: JSON.parse(options.body) }); return reply(body); });
+  assert.equal((await make(episode).getSource(episodeId, [selection])).content, "the original");
+  assert.equal(requests[0].url, "http://localhost/v1/sources/get");
+  assert.deepEqual(requests[0].body, { id: episodeId, scopes: [selection] });
+  await assert.rejects(make({ ...episode, id: "f".repeat(32) }).getSource(episodeId, [selection]), /does not match/);
+  await assert.rejects(make({ ...episode, scope_id: "00000000-0000-4000-8000-0000000000ff" }).getSource(episodeId, [selection]), /outside the submitted scopes/);
+  const before = requests.length;
+  await assert.rejects(make(episode).getSource("not-an-id", [selection]), /32-character/);
+  await assert.rejects(make(episode).getSource(episodeId, []), /explicit scopes/);
+  assert.equal(requests.length, before);
+});
+
+const newerId = "f".repeat(32);
+
+test("history search is explicit, source-only and the only reply that may name a replacement", async () => {
+  const bodies = [];
+  const make = row => new MemoryWorldsClient("http://localhost", async () => "secret", async (_url, options) => { bodies.push(JSON.parse(options.body)); return sourceReply(row); });
+  await make(sourceRow).searchScopes([selection], "lexical", "source", 5);
+  assert.equal("include_superseded" in bodies[0], false, "ordinary search never asks for history");
+  const linked = { ...sourceRow, superseded_by: newerId };
+  const found = await make(linked).searchScopes([selection], "lexical", "source", 5, undefined, false, true);
+  assert.equal(bodies[1].include_superseded, true);
+  assert.equal(found.results[0].superseded_by, newerId);
+  // A link in an ordinary reply, or a malformed one in any reply, is an untrusted protocol violation.
+  await assert.rejects(make(linked).searchScopes([selection], "lexical", "source", 5), /outside an explicit local history/);
+  for (const bad of [episodeId, newerId.toUpperCase(), "short", 7, {}, undefined]) {
+    await assert.rejects(make({ ...sourceRow, superseded_by: bad }).searchScopes([selection], "lexical", "source", 5, undefined, false, true), /Source hit|Source link|Invalid/);
+  }
+  await assert.rejects(new MemoryWorldsClient("http://localhost", async () => "secret", async () => assert.fail("no request")).searchScopes([selection], "lexical", "graph", 5, undefined, false, true), /only for source/);
+});
+
+test("mounted source hits never carry a replacement link", async () => {
+  const reply1 = row => async () => reply({ results: [row], failures: [], complete: true, state: "matched" });
+  const linked = { ...sourceRow, mount_id: "team", superseded_by: newerId };
+  const result = await new MemoryWorldsClient("http://localhost", async () => "secret", reply1(linked)).searchMounts(["team"], "word", "source", 5);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.results, []);
+});
+
+const meaningHit = { ...sourceRow, snippet: "use ceramic bearings" };
+const meaningClient = (body, status = 200, url = "http://127.0.0.1:8787") => {
+  const requests = [];
+  const client = new MemoryWorldsClient(url, async () => "secret", async (target, options) => {
+    requests.push({ url: target, method: options.method, body: JSON.parse(options.body), authorization: options.headers.Authorization, redirect: options.redirect });
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  });
+  return { client, requests };
+};
+
+test("meaning posts only the query and explicit canonical scopes and returns the typed verified state", async () => {
+  const supported = meaningClient({ state: "supported", hit: meaningHit });
+  const found = await supported.client.meaning([selection], "which bearings?");
+  assert.deepEqual(found, { state: "supported", hit: { ...meaningHit } });
+  assert.deepEqual(supported.requests.map(({ url, method, body, authorization, redirect }) => ({ url, method, body, authorization, redirect })), [{ url: "http://127.0.0.1:8787/v1/sources/meaning", method: "POST", body: { query: "which bearings?", scopes: [selection] }, authorization: "Bearer secret", redirect: "error" }]);
+  const none = await meaningClient({ state: "no_support", hit: null }).client.meaning([selection], "which bearings?");
+  assert.deepEqual(none, { state: "no_support", hit: null });
+  assert.equal((await meaningClient({ state: "no_support", hit: null }, 200, "http://[::1]:8787").client.meaning([selection], "q")).state, "no_support");
+});
+
+test("meaning refuses unselected, aliased, duplicate, oversized and non-loopback requests before any request", async () => {
+  const probe = meaningClient({ state: "no_support", hit: null });
+  const many = Array.from({ length: 9 }, (_, index) => ({ world_id: "private", scope_id: `00000000-0000-4000-8000-00000000010${index}` }));
+  for (const [scopes, query, message] of [
+    [[], "q", /1 to 8 explicit scopes/], [many, "q", /1 to 8 explicit scopes/], [many.slice(0, 8).concat(many.slice(0, 1)), "q", /1 to 8/],
+    [[selection, selection], "q", /distinct/], [[{ world_id: "@private", scope_id: "@notes" }], "q", /Invalid scope selection/],
+    [[selection], "", /Meaning query/], [[selection], "  \n", /Meaning query/], [[selection], "x".repeat(1001), /Meaning query/], [[selection], "bad\u0007", /Meaning query/], [[selection], "flip\u202e", /Meaning query/],
+  ]) await assert.rejects(probe.client.meaning(scopes, query), message);
+  assert.equal((await probe.client.meaning(many.slice(0, 8), "x".repeat(1000))).state, "no_support", "the documented maxima are accepted");
+  assert.equal(probe.requests.length, 1);
+  for (const url of ["http://localhost:8787", "https://memory.example.org", "https://127.0.0.2:8787", "http://127.1:8787", "http://2130706433:8787"]) {
+    const named = meaningClient({ state: "no_support", hit: null }, 200, url);
+    await assert.rejects(named.client.meaning([selection], "q"), /literal loopback/);
+    assert.deepEqual(named.requests, [], url);
+  }
+});
+
+test("meaning validates nullable state consistency and a canonical current hit inside the selection", async () => {
+  const other = "00000000-0000-4000-8000-0000000000ff";
+  for (const [body, message] of [
+    [{ state: "supported", hit: null }, /Inconsistent meaning/], [{ state: "no_support", hit: meaningHit }, /Inconsistent meaning/], [{ state: "maybe", hit: null }, /Inconsistent meaning/],
+    [{ state: "no_support" }, /Invalid meaning response/], [{ state: "no_support", hit: null, nearest: meaningHit }, /Invalid meaning response/], [[], /Invalid Memory Worlds response/],
+    [{ state: "supported", hit: { ...meaningHit, superseded_by: newerId } }, /outside an explicit local history|current source/], [{ state: "supported", hit: { ...meaningHit, superseded_by: undefined } }, /bounded snippet fields/],
+    [{ state: "supported", hit: { ...meaningHit, snippet: "" } }, /Invalid source hit/], [{ state: "supported", hit: { ...meaningHit, snippet: "y".repeat(321) } }, /Invalid source hit/],
+    ...[" \n", ".", "\u202eText", "abc\x1b"].map(snippet => [{ state: "supported", hit: { ...meaningHit, snippet } }, /readable supporting excerpt/]),
+    [{ state: "supported", hit: { ...meaningHit, content: "the whole note" } }, /bounded snippet fields/], [{ state: "supported", hit: { ...meaningHit, mount_id: "team" } }, /bounded snippet fields/],
+    [{ state: "supported", hit: { ...meaningHit, id: "short" } }, /32-character/], [{ state: "supported", hit: { ...meaningHit, scope_id: other } }, /unselected scope/],
+    [{ state: "supported", hit: { ...meaningHit, world_id: "elsewhere" } }, /unselected scope/], [{ state: "supported", hit: { ...meaningHit, occurred_at: "2026-05-01T10:00:00" } }, /aware timestamp/],
+  ]) await assert.rejects(meaningClient(body).client.meaning([selection], "q"), message, JSON.stringify(body).slice(0, 80));
+});
+
+test("meaning maps only allowlisted daemon codes to fixed text and never to keyword search", async () => {
+  const codes = [["semantic_not_configured", 503], ["semantic_busy", 503], ["semantic_timeout", 503], ["semantic_unavailable", 503], ["semantic_nonlocal", 403], ["semantic_over_limit", 400]];
+  const messages = new Set();
+  for (const [code, status] of codes) {
+    const failed = meaningClient({ error: code, detail: "SYNTHETIC UPSTREAM DETAIL" }, status);
+    const error = await failed.client.meaning([selection], "q").then(() => assert.fail(code), caught => caught);
+    assert(error instanceof MemoryWorldsError, code);
+    assert.equal(error.code, code); assert.equal(error.status, status);
+    assert(!error.message.includes("SYNTHETIC") && !/http_/.test(error.message), code);
+    messages.add(error.message);
+    assert.equal(failed.requests.length, 1, "one request: no retry and no keyword fallback");
+  }
+  assert.equal(messages.size, codes.length, "each condition has its own text");
+  assert([...messages].every(text => !/no_support|No supporting/.test(text)));
+  for (const [body, status] of [[{ error: "semantic_nonlocal" }, 503], [{ error: "source_recall_busy" }, 503], [{ error: "not_found" }, 404], [{ error: "validation_error" }, 422], ["not json", 500]]) {
+    const error = await meaningClient(body, status).client.meaning([selection], "q").then(() => assert.fail("must fail"), caught => caught);
+    assert.equal(error.code, `http_${status}`, JSON.stringify(body));
+    assert(!/SYNTHETIC/.test(error.message));
+  }
+  // Other endpoints never read an error body for these codes.
+  const search = new MemoryWorldsClient("http://127.0.0.1:8787", async () => "secret", async () => new Response(JSON.stringify({ error: "semantic_busy" }), { status: 503 }));
+  assert.equal((await search.worlds().catch(error => error)).code, "http_503");
+});
+
+test("meaning waits for its own bounded time budget and honors cancellation", async () => {
+  let seen;
+  const slow = new MemoryWorldsClient("http://127.0.0.1:8787", async () => "secret", async (_url, options) => {
+    seen = options.signal;
+    return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
+  }, 5);
+  const abort = new AbortController();
+  const pending = slow.meaning([selection], "q", abort.signal).then(() => assert.fail("must not resolve"), error => error);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(seen.aborted, false, "the explicit action outlasts the 5 ms ordinary timeout");
+  abort.abort();
+  assert((await pending) instanceof Error);
+  assert.equal(seen.aborted, true);
+});
+
+test("getSource requires a null or canonical different replacement link", async () => {
+  const episode = { ...world, ...selection, id: episodeId, content: "old", occurred_at: "2026-05-01T10:00:00Z", source_id: "note-1", sequence: 1, digest: "d" };
+  const make = body => new MemoryWorldsClient("http://localhost", async () => "secret", async () => reply(body));
+  assert.equal((await make({ ...episode, superseded_by: newerId }).getSource(episodeId, [selection])).superseded_by, newerId);
+  for (const bad of [episode, { ...episode, superseded_by: episodeId }, { ...episode, superseded_by: "nope" }, { ...episode, superseded_by: newerId.toUpperCase() }]) {
+    await assert.rejects(make(bad).getSource(episodeId, [selection]), /replacement link|Source link/);
+  }
+});
+
+test("supersedeSource posts only the two IDs to the exact scope and returns the typed immutable receipt", async () => {
+  const requests = [], revision = { old_id: episodeId, replacement_id: newerId, actor_id: "alice", superseded_at: "2026-05-02T10:00:00Z" };
+  const make = body => new MemoryWorldsClient("http://localhost", async () => "secret", async (url, options) => { requests.push({ url, method: options.method, body: JSON.parse(options.body) }); return reply(body); });
+  const receipt = await make({ revision, replayed: true }).supersedeSource(selection, episodeId, newerId);
+  assert.deepEqual(receipt, { revision, replayed: true });
+  assert.equal(requests[0].url, `http://localhost/v1/worlds/private/scopes/${selection.scope_id}/sources/supersede`);
+  assert.equal(requests[0].method, "POST");
+  assert.deepEqual(requests[0].body, { old_id: episodeId, replacement_id: newerId });
+  const before = requests.length;
+  for (const [first, second] of [[episodeId, episodeId], ["1", newerId], [episodeId.toUpperCase(), newerId], [episodeId, ""]]) {
+    await assert.rejects(make({ revision, replayed: false }).supersedeSource(selection, first, second), /two distinct 32-character/);
+  }
+  assert.equal(requests.length, before, "invalid IDs are refused before any request");
+  for (const bad of [{ revision: { ...revision, replacement_id: episodeId }, replayed: false }, { revision: { ...revision, extra: 1 }, replayed: false }, { revision, replayed: "yes" }, { revision: { ...revision, superseded_at: "2026-05-02T10:00:00" }, replayed: false }, { revision, replayed: false, content: "x" }]) {
+    await assert.rejects(make(bad).supersedeSource(selection, episodeId, newerId), /Invalid supersede receipt/);
+  }
 });
 
 test("configuration defaults to no capture/retrieval and rejects plaintext credentials", () => {

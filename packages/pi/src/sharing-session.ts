@@ -166,6 +166,21 @@ export class ChatSharing {
     if (exposure !== digest({ authorities: [...(this.hooks.state()?.exposedAuthorities ?? [])].sort(), scopes: [...(this.hooks.state()?.exposedScopes ?? [])].sort() })) throw new SharingError("Memory exposure changed during sharing validation.", true);
     signal.throwIfAborted();
   }
+  /** True when a flush would classify or publish. Callers initialize the service only for an active policy. */
+  active(): boolean { return Boolean(this.rule && this.settings && !this.paused); }
+  /** Drop in-memory policy without saving, for a session whose local state could not be restored. */
+  discard(): void { this.nextGeneration(); this.rule = undefined; this.settings = undefined; this.paused = false; this.proposals.clear(); }
+  /** Check a locally restored policy against the live service. Lost authority makes the chat private; transient failure pauses it. */
+  async verify(ctx: ExtensionContext, attempt?: AbortSignal): Promise<void> {
+    if (!this.rule || !this.settings) return;
+    const epoch = this.generation, rule = this.rule, settings = this.settings;
+    await this.serialize(async () => {
+      if (attempt?.aborted || epoch !== this.generation || this.rule !== rule) return;
+      const signal = attempt ? AbortSignal.any([attempt, this.abort.signal, AbortSignal.timeout(settings.timeoutMs)]) : this.signal(ctx, settings);
+      try { await raceAbort(this.hooks.client().withCredentialSession(client => this.preflight(ctx, client, rule, epoch, signal), signal), signal); }
+      catch (error) { if (!attempt?.aborted) this.failed(ctx, error, epoch); }
+    });
+  }
   async restore(ctx: ExtensionContext, fork = false): Promise<void> {
     const epoch = this.nextGeneration(); this.rule = undefined; this.settings = undefined; this.paused = false; this.proposals.clear();
     if (fork) { this.save(ctx); return; }
@@ -198,7 +213,7 @@ export class ChatSharing {
       }
       if (!this.rule) { this.paused = false; return; }
       const rule = this.rule, settings = this.configured(); this.settings = settings;
-      await this.hooks.client().withCredentialSession(client => this.preflight(ctx, client, rule, epoch, this.signal(ctx, settings)));
+      // Restoration is local. The live service is checked by verify(), flush() and explicit approval/retry.
       this.assertEpoch(epoch);
       if ([...this.proposals.values()].some(state => state.proposal.ruleId === rule.id && !state.receipt && !state.dismissed && (state.intent || rule.mode === "auto" && state.proposal.decision.visibility === "shareable" && state.proposal.decision.confidence >= settings.minConfidence))) this.paused = true;
     } catch { if (epoch === this.generation) { this.proposals.clear(); this.stop(ctx); ctx.ui.notify("Saved sharing policy could not be verified; this chat is private.", "warning"); } }

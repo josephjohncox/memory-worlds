@@ -83,7 +83,7 @@ class RecordingAdapter:
         if self.callback:
             await self.callback(world, generation, episode)
 
-    async def search(self, world, generation, query, limit):
+    async def search(self, world, generation, query, limit, include_entities=False):
         self.searches.append((world.id, generation, query))
         episode_ids = [entry[2] for entry in self.deliveries if entry[0] == world.id]
         return [
@@ -97,6 +97,9 @@ class RecordingAdapter:
                 ],
             }
         ]
+
+    async def purge_generation(self, world, generation):
+        pytest.fail("This fixture does not perform graph erasure")
 
     async def close(self):
         pass
@@ -120,7 +123,8 @@ def test_graph_requires_explicit_configuration_and_excludes_secrets():
         GraphConfig.from_env({"OPENAI_API_KEY": "not-enough-to-configure"})
     implicit_backend = local_graph_environment()
     implicit_backend.pop("MEMORY_WORLDS_GRAPH_BACKEND")
-    assert GraphConfig.from_env(implicit_backend).backend == "falkordb"
+    implicit_config = GraphConfig.from_env(implicit_backend)
+    assert implicit_config is not None and implicit_config.backend == "falkordb"
     with pytest.raises(ValueError, match="GRAPH_BACKEND"):
         GraphConfig.from_env({"MEMORY_WORLDS_GRAPH_BACKEND": ""})
     with pytest.raises(ValueError, match="LLM_PROVIDER"):
@@ -130,7 +134,7 @@ def test_graph_requires_explicit_configuration_and_excludes_secrets():
     env["MEMORY_WORLDS_EMBEDDING_API_KEY"] = "private-embedding-key"
     env["MEMORY_WORLDS_FALKORDB_PASSWORD"] = "private-database-key"
     config = GraphConfig.from_env(env)
-    assert config.llm_model == "explicit-extractor"
+    assert config is not None and config.llm_model == "explicit-extractor"
     assert all(
         secret not in repr(config)
         for secret in ["private-extraction-key", "private-embedding-key", "private-database-key"]
@@ -384,6 +388,7 @@ async def test_actual_graphiti_clients_use_explicit_models_and_namespace(local, 
 
     monkeypatch.setattr(FalkorDriver, "build_indices_and_constraints", no_backend_build)
     config = GraphConfig.from_env(local_graph_environment())
+    assert config is not None
     adapter = GraphitiAdapter(config)
     client = await adapter._client(world, "generation")
     assert client.driver._database == graph_namespace(world, "generation")
@@ -411,6 +416,8 @@ async def test_live_falkordb_ingestion_scope_provenance_and_rebuild(local, monke
     from graphiti_core.embedder.client import EmbedderClient
     from graphiti_core.llm_client.client import LLMClient
 
+    from memory_worlds import embedding
+
     class DeterministicLLM(LLMClient):
         async def _generate_response(self, messages, response_model=None, *args, **kwargs):
             text = " ".join(message.content for message in messages)
@@ -418,6 +425,7 @@ async def test_live_falkordb_ingestion_scope_provenance_and_rebuild(local, monke
                 (item for item in ("PRIVATE-COPPER", "SCOPED-ORANGE") if item in text),
                 "SHARED-TEAL",
             )
+            assert response_model is not None
             schema = response_model.__name__
             if schema == "ExtractedEntities":
                 return {
@@ -455,8 +463,9 @@ async def test_live_falkordb_ingestion_scope_provenance_and_rebuild(local, monke
             raise AssertionError(f"Unexpected Graphiti extraction schema: {schema}")
 
     class DeterministicEmbedder(EmbedderClient):
-        def __init__(self, config):
+        def __init__(self, config, *, batch_size):
             self.config = config
+            assert batch_size == 1
 
         async def create(self, input_data):
             return [1.0] + [0.0] * (self.config.embedding_dim - 1)
@@ -466,9 +475,8 @@ async def test_live_falkordb_ingestion_scope_provenance_and_rebuild(local, monke
 
     monkeypatch.setenv("GRAPHITI_TELEMETRY_ENABLED", "false")
     llm_module = importlib.import_module("graphiti_core.llm_client.openai_generic_client")
-    embedding_module = importlib.import_module("graphiti_core.embedder.openai")
     monkeypatch.setattr(llm_module, "OpenAIGenericClient", DeterministicLLM)
-    monkeypatch.setattr(embedding_module, "OpenAIEmbedder", DeterministicEmbedder)
+    monkeypatch.setattr(embedding, "BatchingOpenAIEmbedder", DeterministicEmbedder)
     env = local_graph_environment()
     env["MEMORY_WORLDS_FALKORDB_PORT"] = os.environ.get("MEMORY_WORLDS_TEST_FALKORDB_PORT", "16379")
     env["MEMORY_WORLDS_EMBEDDING_DIMENSIONS"] = "16"
@@ -499,7 +507,9 @@ async def test_live_falkordb_ingestion_scope_provenance_and_rebuild(local, monke
                 ),
             ).episode
         )
-    adapter = GraphitiAdapter(GraphConfig.from_env(env))
+    config = GraphConfig.from_env(env)
+    assert config is not None
+    adapter = GraphitiAdapter(config)
     worker = ProjectionWorker(store, adapter)
     try:
         assert await worker.run_once() == 3

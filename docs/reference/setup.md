@@ -35,6 +35,9 @@ provider = "openai-compatible"
 model = "your-embedding-model"
 base_url = "http://127.0.0.1:9001/v1"
 batch_size = 1
+
+[curation]
+mode = "rules"
 ```
 
 For authenticated providers, add `api_key_file` to the relevant section.
@@ -54,6 +57,80 @@ generations. It is not valid in `[extraction]`.
 ports must differ and bind `127.0.0.1`. Setup refuses a remote Docker context.
 It does not install system packages, trust source automatically, change your
 shell or register a background service unless you request service installation.
+
+### Suggestion review
+
+The wizard and setup examples select `rules` for the generated personal Pi profile.
+The local work and direct corporate profiles do not enable suggestions. Omit
+`[curation]` to leave suggestion review off. Only an explicit user action saves
+a suggestion to the current private write scope.
+
+```toml
+[curation]
+mode = "rules"
+```
+
+`rules` recognizes explicit markers and common cues for lasting preferences,
+decisions, corrections, and procedures. See the [Pi examples](pi.md#review-only-curation-suggestions).
+`ollama` uses a configured local model instead. It also requires an explicit
+Pi profile opt-in and is not an install default:
+
+```toml
+[curation]
+mode = "ollama"
+model = "your-local-model"
+origin = "http://127.0.0.1:11434"
+```
+
+`origin` must be a numeric loopback HTTP URL. The daemon rejects cloud models
+reported by Ollama and does not reuse extraction credentials. Disable Ollama
+cloud features (for example, `OLLAMA_NO_CLOUD=1`) if curation must stay on-device.
+A loopback URL alone cannot control what Ollama sends elsewhere. Project and agent aliases are not
+server settings. A request may include `project_scope` only when that canonical
+scope is already one of the context's bound read scopes; the live alias of that
+scope is the only project alias. The agent alias comes from the named agent
+identity on the context. A model label of `project` or `agent` without that
+matching bound context is returned as `review`.
+
+The daemon receives `MEMORY_WORLDS_CURATION_MODE`, plus the model and origin
+for Ollama. It does not receive a curation API key.
+
+### Local short-note meaning
+
+Meaning is off unless you add `[semantic]` (or set the two model environment
+variables when running the daemon directly). Setup does not enable it by default
+or turn it on in generated Pi profiles. It is not a startup request, a keyword
+fallback, or a graph embedding setting. The daemon does not reuse extraction or
+embedding credentials.
+
+```toml
+[semantic]
+embedding_model = "your-local-embedding-model"
+verifier_model = "your-local-verifier-model"
+origin = "http://127.0.0.1:11434"
+```
+
+`origin` defaults to `http://127.0.0.1:11434` and must be a numeric loopback HTTP
+URL. Both model names are required. The daemon checks Ollama's installed-model
+list for cloud entries before sending text. This check is not a network control:
+**a loopback URL does not stop Ollama from sending data off the machine.** Set
+`OLLAMA_NO_CLOUD=1` in the **Ollama server's** environment and restart Ollama
+before enabling meaning for private notes. Do not expose the meaning route
+through a reverse proxy: a proxy on the same host can appear to be a local client.
+
+`POST /v1/sources/meaning` is a loopback SQLite read: one to eight explicit
+scopes, at most 64 current short notes, 2,400 characters each and 32,000
+characters in total. The daemon sends the query and up to 32,000 characters of
+raw note text to Ollama for embedding. It sends the query and up to three of
+those notes again for verification. Oversized selections fail so you can select
+fewer scopes or use keyword search. The response is one exact current span of at
+most 320 characters, or `no_support`. Memory Worlds does not write, cache, or log
+query text, note text, or embeddings for this operation.
+
+The process receives `MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL`,
+`MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL`, and `MEMORY_WORLDS_SEMANTIC_ORIGIN`.
+
+### Hybrid mode
 
 For hybrid mode, set `mode = "hybrid"` before first apply and add:
 

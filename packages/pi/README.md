@@ -70,8 +70,9 @@ Then select reads and the existing private write destination:
 /memory discover
 /memory read WORLD_ID READ_SCOPE_UUID
 /memory target PERSONAL_WORLD_ID PRIVATE_SCOPE_UUID
-/memory search approved bearing material
-/memory capture The approved fixture uses a ceramic bearing.
+/memory capture Bearing fixture: use ceramic bearings. The steel bearings failed the heat test.
+/memory search bearing fixture
+/memory get EPISODE_ID_FROM_SEARCH
 /memory status
 ```
 
@@ -81,11 +82,47 @@ scope that your credential can write. Reading a scope never selects a write
 destination. `/memory capture on` enables future user/assistant capture after
 the service checks the audience; `/memory capture off` stops it.
 
+Pi starts and chats normally without the memory service: session start makes no
+request and the status bar reads `memory: not connected`. The first explicit
+command or model tool call that needs the service connects once for that session,
+and a failed attempt is simply retried on your next explicit use, with no
+`/reload`. Automatic capture, retrieval and sharing stay off unless you enable them.
+
+Guided setup enables local suggestion rules in the personal Pi profile by default.
+Try `Across my projects, use UTC for timestamps.` The footer shows a count, not
+note contents. `/memory suggestions` lists excerpts after a live access check.
+`/memory remember ID` saves one excerpt to your private target. See the
+[Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#review-only-curation-suggestions).
+
+Save short notes about decisions, failed attempts and local procedures. Include a
+project name or a verifiable reference so the next session can find the note.
+Start with `/memory search QUERY` for stored text. It is a keyword search (no graph,
+curation or model) that returns up to five ranked snippets, each with its episode
+ID, timestamp and scope. `/memory get ID` opens that local original from your
+currently selected read scopes, up to `retrieval.maxChars` (default 8000) with a
+truncation marker; it takes no scope arguments and shows nothing if you are not
+authorized. When a newer note replaces an older one, `/memory supersede OLD_ID
+REPLACEMENT_ID` links the two in your private target (stable IDs only); ordinary
+search then omits the old note, `/memory search --history QUERY` shows it with
+`superseded by ID` (local scopes only), and nothing is edited, published or
+linked automatically. The `memory_search` and `memory_get` model tools search and open on request;
+nothing is searched or injected at startup or on ordinary prompts. Use
+`/graph search QUERY` to follow relationships in Graphiti. Remote mount snippets are
+labeled remote and are not opened locally.
+
+Optional and off by default: `/memory meaning QUERY` is a manual check of up to
+eight selected local scopes of short notes for one supporting excerpt, or `no_support`.
+It needs `"semanticSearch": true` in the Pi profile, a literal `127.0.0.1` or `[::1]`
+service URL, and the daemon's own `[semantic]` local models, which you install
+yourself. With the profile off, Pi makes no request. It is not keyword search
+and never falls back to it; at most 64 notes and 32,000 characters are
+considered, so select fewer scopes if it refuses. `/memory get 1` opens the original.
+See the [Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#optional-local-meaning-check).
+
 `/memory` opens the interactive selector. The bottom status bar shows connectivity,
 capture policy, exposure warnings and sharing mode. Use `/memory status` for
 scopes, the write target and pending deliveries. Evidence messages retain
-authority, scope and source references. `/memory source QUERY` searches durable
-records explicitly.
+authority, scope and source references.
 
 ## Go deeper
 
