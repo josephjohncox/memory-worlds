@@ -86,7 +86,7 @@ To compare another built package or installed Pi CLI without loading its user
 configuration:
 
 ```sh
-mise run pi:startup:audit -- --extension /path/to/memory-worlds-pi \
+mise run pi:startup:audit -- --extension /path/to/packages/pi \
   --pi-cli /path/to/pi-coding-agent/dist/bundle/cli.js \
   --runs 3 --latency-ms 100 --output /tmp/pi-startup-comparison.json
 ```

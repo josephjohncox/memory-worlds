@@ -6,8 +6,8 @@ import { access, mkdtemp, writeFile, mkdir, readFile, rm } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MemoryWorldsClient } from "memory-worlds-pi/client";
-import { withSubagent } from "memory-worlds-pi/orchestrator";
+import { MemoryWorldsClient } from "@josephjohncox/memory-worlds-pi/client";
+import { withSubagent } from "@josephjohncox/memory-worlds-pi/orchestrator";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const python = resolve(process.env.MEMORY_WORLDS_SMOKE_PYTHON ?? join(root, "../../.venv/bin/python"));

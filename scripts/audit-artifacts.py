@@ -16,6 +16,7 @@ import tarfile
 import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_MEMBER = 16 * 1024 * 1024
@@ -93,7 +94,7 @@ class AuditFailure(ValueError):
     pass
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     raise AuditFailure(message)
 
 
@@ -230,11 +231,19 @@ def native_metadata(native: dict, files: dict[str, bytes], kind: str, version: s
         native.get("version"),
         native.get("license"),
     ) != (
-        f"memory-worlds-{kind}",
+        "@josephjohncox/memory-worlds-pi" if kind == "pi" else "memory-worlds-opencode",
         version,
         "Apache-2.0",
     ):
         fail("Native package metadata mismatch")
+    if kind == "pi" and native.get("repository") != {
+        "type": "git",
+        "url": "git+https://github.com/josephjohncox/memory-worlds.git",
+        "directory": "packages/pi",
+    }:
+        fail("Pi package must identify its source repository and directory")
+    if kind == "pi" and ("publishConfig" in native or native.get("private", False)):
+        fail("The Pi release workflow selects the registry; the package must be publishable")
     exports = native.get("exports")
     if not isinstance(exports, dict) or "." not in exports:
         fail("Native package requires explicit module exports")
@@ -465,7 +474,7 @@ def audit_directory(directory: Path) -> None:
     expected = {
         f"memory_worlds-{version}-py3-none-any.whl": "wheel",
         f"memory_worlds-{version}.tar.gz": "sdist",
-        f"memory-worlds-pi-{version}.tgz": "pi",
+        f"josephjohncox-memory-worlds-pi-{version}.tgz": "pi",
         f"memory-worlds-opencode-{version}.tgz": "opencode",
         f"memory-worlds-claude-{version}.tar.gz": "claude",
         f"memory-worlds-{version}.tgz": "chart",

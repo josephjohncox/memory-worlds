@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemoryWorldsClient, MemoryWorldsError, readTokenFile, serviceURL } from "memory-worlds-pi/client";
+import { MemoryWorldsClient, MemoryWorldsError, readTokenFile, serviceURL } from "@josephjohncox/memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
 
 const selection = { world_id: "private", scope_id: "00000000-0000-4000-8000-000000000002" };

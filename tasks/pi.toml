@@ -26,6 +26,12 @@ description = "Exercise the real Pi runtime, daemon outages, scoped service, and
 depends = ["pi:deps", "python:deps"]
 run = ["npm run smoke --prefix packages/pi", "node packages/pi/test/startup-audit.mjs --runs 1 --latency-ms 0", "npm run smoke:service --prefix packages/pi", "npm run smoke:sharing --prefix packages/pi"]
 
+["setup:pi"]
+description = "Start Pi with this checkout's Memory Worlds extension and one explicit profile: --profile /absolute/path/pi-personal.json [-- PI_ARGS...]"
+depends = ["pi:build"]
+raw_args = true
+run = "node packages/pi/scripts/setup-pi.mjs"
+
 ["pi:pack"]
 description = "Build and package the native Pi extension; npm pack arguments are forwarded"
 depends = ["pi:deps"]

@@ -1,0 +1,193 @@
+---
+name: Publish Pi package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest published stable GitHub Release tag (vX.Y.Z)
+        required: true
+        type: string
+      destination:
+        description: Check the package or publish it to one registry
+        required: true
+        type: choice
+        default: check
+        options: [check, github-packages, npm]
+
+permissions: {}
+
+concurrency:
+  group: publish-pi-${{ inputs.destination }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'josephjohncox/memory-worlds' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      filename: ${{ steps.verify.outputs.filename }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@fc42bcc7ddbf51124c30f95a877a0c5168a3bfde # v5.2.1
+        with:
+          version: "2026.10.17"
+          cache: false
+          install_args: "python node"
+      - name: Verify and audit the released tarball without publish credentials
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          PUBLIC_CONTENT_DENY_PATTERN: ${{ vars.PUBLIC_CONTENT_DENY_PATTERN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_pattern='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$RELEASE_TAG" =~ $tag_pattern ]]; then
+            echo 'A stable vX.Y.Z tag is required.' >&2
+            exit 1
+          fi
+          version=${RELEASE_TAG#v}
+          ref="refs/tags/$RELEASE_TAG"
+          test "$(git cat-file -t "$ref")" = tag
+          sha=$(git rev-parse "$ref^{commit}")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          latest=$(gh api "$releases/latest" --jq .tag_name)
+          test "$latest" = "$RELEASE_TAG"
+
+          check_run() {
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow "$1" \
+              --commit "$sha" --branch "$RELEASE_TAG" --event push --limit 1 \
+              --json databaseId,conclusion \
+              --jq '.[0] | select(.conclusion == "success") | .databaseId'
+          }
+          test -n "$(check_run ci.yaml)"
+          artifact_run=$(check_run artifacts.yaml)
+          test -n "$artifact_run"
+          git switch --detach "$sha"
+          mise run artifacts:check -- --require-clean --source-sha "$sha"
+          dir="$RUNNER_TEMP/audited-distributions"
+          gh run download "$artifact_run" --repo "$GITHUB_REPOSITORY" \
+            --name "memory-worlds-$sha" --dir "$dir"
+          mise run artifacts:audit -- "$dir"
+          mise exec -- python - "$dir/manifest.json" "$sha" <<'PY'
+          import json, sys
+          from pathlib import Path
+          source = json.loads(Path(sys.argv[1]).read_text())["source"]
+          if source["commit"] != sys.argv[2] or source["clean"] is not True:
+              raise SystemExit("Artifact does not match the clean tag commit")
+          PY
+          filename="josephjohncox-memory-worlds-pi-$version.tgz"
+          digest=$(sha256sum "$dir/$filename" | cut -d ' ' -f 1)
+          release_digest=$(gh api "$releases/tags/$RELEASE_TAG" \
+            --jq '.assets[] | [.name, .digest] | @tsv' \
+            | awk -v name="$filename" '$1 == name {print $2}')
+          test "$release_digest" = "sha256:$digest"
+          npm publish "$dir/$filename" --dry-run --ignore-scripts \
+            --access public --registry=https://registry.npmjs.org
+          mkdir "$RUNNER_TEMP/pi-package"
+          cp "$dir/$filename" "$RUNNER_TEMP/pi-package/"
+          {
+            printf 'filename=%s\n' "$filename"
+            printf 'sha256=%s\n' "$digest"
+          } >> "$GITHUB_OUTPUT"
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: audited-pi-package
+          path: ${{ runner.temp }}/pi-package/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  github-packages:
+    if: inputs.destination == 'github-packages'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: github-packages
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@fc42bcc7ddbf51124c30f95a877a0c5168a3bfde # v5.2.1
+        with:
+          version: "2026.10.17"
+          cache: false
+          install_args: node
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: audited-pi-package
+          path: ${{ runner.temp }}/pi-package
+      - name: Publish to the repository's GitHub Packages registry
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          PACKAGE_FILENAME: ${{ needs.verify.outputs.filename }}
+          PACKAGE_SHA256: ${{ needs.verify.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pi-package"
+          printf '%s  %s\n' "$PACKAGE_SHA256" "$PACKAGE_FILENAME" \
+            | sha256sum --strict --check
+          umask 077
+          export NPM_CONFIG_USERCONFIG
+          NPM_CONFIG_USERCONFIG=$(mktemp "$RUNNER_TEMP/npmrc.XXXXXXXX")
+          trap 'rm -f "$NPM_CONFIG_USERCONFIG"' EXIT
+          # npm expands this variable when it reads the file.
+          # shellcheck disable=SC2016
+          printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' \
+            > "$NPM_CONFIG_USERCONFIG"
+          npm publish "./$PACKAGE_FILENAME" --ignore-scripts \
+            --registry=https://npm.pkg.github.com
+
+  npm:
+    if: inputs.destination == 'npm'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-pi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@fc42bcc7ddbf51124c30f95a877a0c5168a3bfde # v5.2.1
+        with:
+          version: "2026.10.17"
+          cache: false
+          install_args: node
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: audited-pi-package
+          path: ${{ runner.temp }}/pi-package
+      - name: Publish to npm with the configured trusted publisher
+        env:
+          PACKAGE_FILENAME: ${{ needs.verify.outputs.filename }}
+          PACKAGE_SHA256: ${{ needs.verify.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pi-package"
+          printf '%s  %s\n' "$PACKAGE_SHA256" "$PACKAGE_FILENAME" \
+            | sha256sum --strict --check
+          npm publish "./$PACKAGE_FILENAME" --ignore-scripts \
+            --access public --registry=https://registry.npmjs.org

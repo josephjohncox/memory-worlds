@@ -171,7 +171,7 @@ def test_changed_distribution_cannot_keep_old_manifest_and_checksums(tmp_path: P
     filenames = [
         f"memory_worlds-{version}-py3-none-any.whl",
         f"memory_worlds-{version}.tar.gz",
-        f"memory-worlds-pi-{version}.tgz",
+        f"josephjohncox-memory-worlds-pi-{version}.tgz",
         f"memory-worlds-opencode-{version}.tgz",
         f"memory-worlds-claude-{version}.tar.gz",
         f"memory-worlds-{version}.tgz",
@@ -220,6 +220,19 @@ def opencode_files() -> dict[str, bytes]:
     return files
 
 
+def pi_files() -> dict[str, bytes]:
+    metadata = (ROOT / "packages/pi/package.json").read_bytes()
+    files = {
+        "package/package.json": metadata,
+        "package/README.md": b"Native Memory Worlds for Pi.",
+        "package/LICENSE": (ROOT / "LICENSE").read_bytes(),
+    }
+    for export in json.loads(metadata)["exports"].values():
+        for target in export.values() if isinstance(export, dict) else (export,):
+            files[f"package/{target[2:]}"] = b"export {};\n"
+    return files
+
+
 def claude_files() -> dict[str, bytes]:
     root = ROOT / "plugins/claude"
     return {
@@ -234,11 +247,34 @@ def claude_files() -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("kind", ["opencode", "claude"])
-def test_current_client_distributions_pass_audit(tmp_path, kind):
+@pytest.mark.parametrize(
+    ("kind", "make_files"),
+    [("pi", pi_files), ("opencode", opencode_files), ("claude", claude_files)],
+)
+def test_current_client_distributions_pass_audit(tmp_path, kind, make_files):
     path = tmp_path / "client.tar.gz"
-    write_tar(path, opencode_files() if kind == "opencode" else claude_files())
+    write_tar(path, make_files())
     audit.audit_distribution(path, kind, __version__)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"name": "memory-worlds-pi"}, "metadata mismatch"),
+        ({"repository": "https://github.com/other/repo"}, "source repository"),
+        ({"private": True}, "must be publishable"),
+        ({"publishConfig": {"registry": "https://unreviewed.example"}}, "selects the registry"),
+    ],
+)
+def test_pi_audit_rejects_wrong_identity_or_embedded_registry_policy(tmp_path, change, message):
+    files = pi_files()
+    metadata = json.loads(files["package/package.json"])
+    metadata.update(change)
+    files["package/package.json"] = json.dumps(metadata).encode()
+    path = tmp_path / "pi.tgz"
+    write_tar(path, files)
+    with pytest.raises(audit.AuditFailure, match=message):
+        audit.audit_distribution(path, "pi", __version__)
 
 
 @pytest.mark.parametrize(
@@ -395,7 +431,7 @@ def receipt_directory(directory):
     filenames = {
         f"memory_worlds-{version}-py3-none-any.whl": "wheel",
         f"memory_worlds-{version}.tar.gz": "sdist",
-        f"memory-worlds-pi-{version}.tgz": "pi",
+        f"josephjohncox-memory-worlds-pi-{version}.tgz": "pi",
         f"memory-worlds-opencode-{version}.tgz": "opencode",
         f"memory-worlds-claude-{version}.tar.gz": "claude",
         f"memory-worlds-{version}.tgz": "chart",

@@ -111,6 +111,6 @@ separately. See [receipt details](reference/chat-sharing.md#receipts-and-retries
 
 ## Rich Pi integration
 
-Use `memory-worlds-pi/sharing` or a bounded `classifySharing` callback when
+Use `@josephjohncox/memory-worlds-pi/sharing` or a bounded `classifySharing` callback when
 embedding the native extension. Callback output passes the same validation and
 cannot widen permissions. See [the SDK boundary](reference/chat-sharing.md#rich-pi-integration).

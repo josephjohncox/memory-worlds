@@ -328,8 +328,8 @@ requires an aware fallback timestamp. See the [directory import guide](../chat-i
 for filesystem limits, format selection and fidelity boundaries.
 
 ```ts
-import {MemoryWorldsClient, readTokenFile} from "memory-worlds-pi/client";
-import {planDirectory, importDirectory} from "memory-worlds-pi/imports";
+import {MemoryWorldsClient, readTokenFile} from "@josephjohncox/memory-worlds-pi/client";
+import {planDirectory, importDirectory} from "@josephjohncox/memory-worlds-pi/imports";
 
 const client = new MemoryWorldsClient(url, () => readTokenFile(tokenFile));
 const destination = await client.resolveSelection("@personal", "@history");
@@ -519,12 +519,12 @@ unauthorized local scope selections reject the request.
 
 ## Native subagents and review
 
-Public SDK entry points are `memory-worlds-pi/client`, `/imports`, `/graph`,
+Public SDK entry points are `@josephjohncox/memory-worlds-pi/client`, `/imports`, `/graph`,
 `/orchestrator`, `/curation`, `/sharing`, and `/spool`.
 
 ```ts
-import {MemoryWorldsClient, readTokenFile} from "memory-worlds-pi/client";
-import {runPiSubagent, createIsolatedPiSession} from "memory-worlds-pi/orchestrator";
+import {MemoryWorldsClient, readTokenFile} from "@josephjohncox/memory-worlds-pi/client";
+import {runPiSubagent, createIsolatedPiSession} from "@josephjohncox/memory-worlds-pi/orchestrator";
 
 const client = new MemoryWorldsClient(
   "http://127.0.0.1:8787",

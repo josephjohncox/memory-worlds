@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { MemoryWorldsClient, importDirectory, planDirectory, readTokenFile, scopeReferenceSelection } from "memory-worlds-pi/client";
+import { MemoryWorldsClient, importDirectory, planDirectory, readTokenFile, scopeReferenceSelection } from "@josephjohncox/memory-worlds-pi/client";
 
 const scopeId = "00000000-0000-4000-8000-000000000001", otherId = "00000000-0000-4000-8000-000000000002";
 const selected = { world_id: "private", scope_id: scopeId };

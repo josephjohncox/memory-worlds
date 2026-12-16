@@ -8,7 +8,7 @@ One build produces six distributions for the service, clients and deployment:
 | --- | --- |
 | `memory_worlds-<version>-py3-none-any.whl` | Python service, client and CLI |
 | `memory_worlds-<version>.tar.gz` | Source, tests, docs, deployments and client/plugin source |
-| `memory-worlds-pi-<version>.tgz` | Compiled Pi extension and typed client |
+| `josephjohncox-memory-worlds-pi-<version>.tgz` | Compiled Pi extension and typed client |
 | `memory-worlds-opencode-<version>.tgz` | Compiled native OpenCode tools |
 | `memory-worlds-claude-<version>.tar.gz` | Claude Code plugin manifest, MCP connection and scoped-memory skill |
 | `memory-worlds-<version>.tgz` | Helm chart, templates, schema and license |
@@ -74,7 +74,6 @@ Private pulls require package access and `read:packages`; Kubernetes may need
 `imagePullSecrets`. Keep registry tokens out of Git and chart values. See
 [Helm installation](helm.md) and [publication controls](reference/artifacts.md#github-actions).
 
-The source repository is public. The current workflow keeps container packages
-private and does not publish to public package registries. Durable release assets
-and package publication are separate release decisions; the reference describes
-their gates.
+The source repository is public. The container stays private. For the Pi npm
+package, see [registry publication](reference/artifacts.md#publish-the-pi-package).
+Other package registries are outside this workflow.

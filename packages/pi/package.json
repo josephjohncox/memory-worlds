@@ -1,8 +1,15 @@
 {
-  "name": "memory-worlds-pi",
-  "version": "0.4.0",
+  "name": "@josephjohncox/memory-worlds-pi",
+  "version": "0.4.1",
   "license": "Apache-2.0",
   "description": "Native Pi tools, commands and session memory for Memory Worlds",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/josephjohncox/memory-worlds.git",
+    "directory": "packages/pi"
+  },
+  "homepage": "https://github.com/josephjohncox/memory-worlds/tree/main/packages/pi",
+  "bugs": { "url": "https://github.com/josephjohncox/memory-worlds/issues" },
   "type": "module",
   "engines": {
     "node": ">=22.19.0"

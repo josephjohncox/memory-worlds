@@ -48,6 +48,7 @@ remain defined by the checked-in configuration.
 | `mise run test -- tests/test_scopes.py` | Pass additional arguments directly to pytest |
 | `mise run format` | Apply the locked Ruff formatter |
 | `mise run pi:verify` | Check and test the native Pi package |
+| `mise run setup:pi -- --profile /absolute/path/pi-personal.json [-- PI_ARGS...]` | Build the Pi extension and start the pinned Pi with it and that explicit profile; see [Start Pi from this checkout](setup.md#start-pi-from-this-checkout) |
 | `mise run pi:smoke` | Run real Pi runtime, scoped service, and classifier-driven sharing smokes |
 | `mise run cli -- --help` | Run the current Memory Worlds CLI |
 | `mise run setup` | Launch guided local/hybrid configuration and provisioning |

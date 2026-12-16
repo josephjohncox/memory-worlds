@@ -14,7 +14,15 @@ service. Licensed under Apache-2.0.
 
 ## Install
 
-From the repository root:
+Once a registry has a published version, install it with
+`pi install npm:@josephjohncox/memory-worlds-pi`. For GitHub Packages, first map
+`@josephjohncox` to `https://npm.pkg.github.com` in your npm configuration and
+authenticate with package read access. For npmjs.org, use the default npm registry
+and leave that scope mapping unset. Do not combine a registry install and the
+same local extension. [Release downloads and registry publication](https://github.com/josephjohncox/memory-worlds/blob/main/docs/releases.md)
+are separate from starting a daemon.
+
+To install from the repository root instead:
 
 ```sh
 mise install --locked
@@ -40,6 +48,10 @@ env -u MEMORY_WORLDS_URL -u MEMORY_WORLDS_TOKEN_FILE \
 ```
 
 For another instance, use its configured state directory and profile path.
+From a source checkout, `mise run setup:pi -- --profile /absolute/path/pi-personal.json`
+builds this package and starts the pinned Pi with it for that invocation only, without
+changing your Pi installation; see
+[Start Pi from this checkout](https://github.com/josephjohncox/memory-worlds/blob/main/docs/setup.md#start-pi-from-this-checkout).
 The generated profile already selects its private notes scope. Hybrid setup also
 generates separate local work-research and direct corporate profiles; see
 [local and corporate memory](https://github.com/josephjohncox/memory-worlds/blob/main/docs/hybrid.md).
@@ -159,7 +171,7 @@ authority, scope and source references.
 - [Pi Graphiti features](https://github.com/josephjohncox/memory-worlds/blob/main/docs/pi-graphiti-features.md):
   graph actions, curation, coverage and limitations.
 
-Rich Pi integrations can import `memory-worlds-pi/client`, `/orchestrator`,
+Rich Pi integrations can import `@josephjohncox/memory-worlds-pi/client`, `/orchestrator`,
 `/imports`, `/graph`, `/curation`, `/sharing` and `/spool`. The orchestrator issues
 delegated child credentials and starts fresh Pi sessions with an explicit brief
 and selected evidence. Parents and siblings receive no automatic access to a
