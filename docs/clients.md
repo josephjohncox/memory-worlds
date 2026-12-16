@@ -26,7 +26,9 @@ mise run setup
 
 Use [guided setup](setup.md) to choose explicit extraction/embedding models,
 apply the configuration and start the daemon or install its background service.
-Keep the chosen `setup.toml` path; client exports read its applied receipt and
+Keep the chosen `setup.toml` path (by default `$XDG_CONFIG_HOME/memory-worlds/setup.toml`,
+or `~/.config/memory-worlds/setup.toml`); client exports take it as an explicit
+`--config`, read its applied receipt and
 reuse its private credential files. They do not provision another authority.
 
 Choose the intended profile:
@@ -52,7 +54,7 @@ read the applied setup state without contacting a model, signing in or using an
 administrator credential:
 
 ```sh
-config="$HOME/.config/memory-worlds/default/setup.toml"
+config="$HOME/.config/memory-worlds/setup.toml"   # substitute your actual setup file
 mise run cli -- clients export --client codex --config "$config" \
   --profile personal --output "$HOME/.config/memory-worlds/codex.toml"
 mise run cli -- clients export --client claude --config "$config" \

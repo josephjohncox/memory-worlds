@@ -14,6 +14,13 @@ export interface GraphResponse {
   factUuids?: { label: string; uuid: string }[]; episodeUuids?: { label: string; uuid: string }[];
   episodeId?: string; replayed?: boolean;
 }
+/** A missing project/global binding. The message is composed locally from fixed names, never from service or user text. */
+export class GraphBindingError extends Error {
+  override readonly name = "MemoryWorldsGraphBindingError";
+  constructor(readonly binding: "project" | "global") {
+    super(`Graph ${binding} alias is unbound; no graph request was made and selections are unchanged. Bind it with /memory alias ${binding} WORLD SCOPE`);
+  }
+}
 export function graphLimit(value?: number): number {
   if (value !== undefined && !Number.isFinite(value)) throw new Error("Invalid graph limit");
   return Math.min(20, Math.max(1, Math.floor(value ?? 5)));
@@ -22,7 +29,7 @@ export function graphSelections(bindings: GraphBindings, selected: GraphArgument
   const names = selected === "both" ? ["project", "global"] as const : [selected] as const;
   const scopes = names.map(name => {
     const binding = bindings[name];
-    if (!binding) throw new Error(`Graph ${name} alias is unbound; select an explicit world and scope`);
+    if (!binding) throw new GraphBindingError(name);
     return binding;
   });
   return [...new Map(scopes.map(scope => [scopeKey(scope), scope])).values()];

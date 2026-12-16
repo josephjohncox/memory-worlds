@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -199,13 +200,195 @@ def test_cli_config_error_redacts_input_and_never_initializes(tmp_path):
     assert "configuration contract" in result.stderr
 
 
-@pytest.mark.parametrize(
-    "command", ["init", "plan", "validate", "connect", "apply", "run", "doctor", "down"]
-)
+SETUP_COMMANDS = [
+    "init",
+    "plan",
+    "validate",
+    "connect",
+    "apply",
+    "run",
+    "doctor",
+    "migrate",
+    "down",
+    "pi-profile",
+]
+
+
+@pytest.mark.parametrize("command", SETUP_COMMANDS)
 def test_all_setup_commands_expose_config_argument(command):
     args = parser().parse_args(["setup", command, "--config", "/tmp/memory-example.toml"])
     assert str(args.config) == "/tmp/memory-example.toml"
     assert args.setup_command == command
+    before = parser().parse_args(["setup", "--config", "/tmp/memory-example.toml", command])
+    assert str(before.config) == "/tmp/memory-example.toml"
+    assert parser().parse_args(["setup", command]).config is None
+
+
+_OPERATIONS = {
+    "connect": ("memory_worlds.setup_interactive", "connect_setup"),
+    "apply": ("memory_worlds.setup_provision", "apply_setup"),
+    "run": ("memory_worlds.setup_runtime", "run_setup"),
+    "doctor": ("memory_worlds.setup_runtime", "doctor_setup"),
+    "migrate": ("memory_worlds.setup_migrate", "migrate_setup"),
+    "down": ("memory_worlds.setup_runtime", "down_setup"),
+    "pi-profile": ("memory_worlds.client_setup", "pi_profile_path"),
+}
+
+
+def provider_values():
+    return {
+        "provider": "openai-compatible",
+        "model": "explicit",
+        "base_url": "http://localhost:9999/v1",
+    }
+
+
+def instance_config(tmp_path, instance):
+    return SetupConfig.model_validate(
+        {
+            "instance": instance,
+            "data_dir": tmp_path / f"data-{instance}",
+            "state_dir": tmp_path / f"state-{instance}",
+            "extraction": provider_values(),
+            "embedding": provider_values(),
+        }
+    )
+
+
+def selected_instance(command, recorded, capsys):
+    """The instance whose configuration a flagless/explicit command consumed."""
+    output = capsys.readouterr().out
+    if command in ("plan", "validate"):
+        return json.loads(output)["instance"]
+    assert len(recorded) == 1 and recorded[0][0] == command
+    return recorded[0][1]
+
+
+@pytest.fixture
+def standard_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+    return home
+
+
+@pytest.fixture
+def recorded(monkeypatch):
+    """Replace every config-consuming setup operation with a recorder."""
+    seen = []
+    for command, (module, name) in _OPERATIONS.items():
+
+        def operation(config, *args, _command=command, **kwargs):
+            seen.append((_command, config.instance))
+            return Path("/profile") if _command == "pi-profile" else {"ok": True}
+
+        monkeypatch.setattr(f"{module}.{name}", operation)
+    return seen
+
+
+@pytest.mark.parametrize("command", [name for name in SETUP_COMMANDS if name != "init"])
+@pytest.mark.parametrize("configured", [None, "", "relative/config"])
+def test_flagless_commands_use_the_standard_default_setup(
+    standard_home, tmp_path, recorded, command, configured, monkeypatch, capsys
+):
+    if configured is not None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", configured)
+    save_config(
+        instance_config(tmp_path, "standard"), standard_home / ".config/memory-worlds/setup.toml"
+    )
+    run(parser().parse_args(["setup", command]))
+    assert selected_instance(command, recorded, capsys) == "standard"
+
+
+@pytest.mark.parametrize("command", [name for name in SETUP_COMMANDS if name != "init"])
+def test_absolute_xdg_config_home_selects_the_default_setup(
+    standard_home, tmp_path, recorded, command, monkeypatch, capsys
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    save_config(instance_config(tmp_path, "xdg"), tmp_path / "xdg/memory-worlds/setup.toml")
+    save_config(
+        instance_config(tmp_path, "home"), standard_home / ".config/memory-worlds/setup.toml"
+    )
+    run(parser().parse_args(["setup", command]))
+    assert selected_instance(command, recorded, capsys) == "xdg"
+
+
+@pytest.mark.parametrize("command", [name for name in SETUP_COMMANDS if name != "init"])
+def test_missing_default_is_actionable_never_created_and_never_replaced_by_another_setup(
+    standard_home, tmp_path, recorded, command, capsys
+):
+    # Historical, named and project-local locations must never be selected.
+    for other in (
+        standard_home / ".config/memory-worlds/default/setup.toml",
+        standard_home / ".config/memory-worlds/local/setup.toml",
+        standard_home / ".config/memory-worlds/setup.toml.bak",
+        tmp_path / "setup.toml",
+        Path.cwd() / "memory-worlds/setup.toml",
+    ):
+        save_config(instance_config(tmp_path, "other"), other)
+    before = sorted(path for path in tmp_path.rglob("*"))
+    with pytest.raises(MemoryError, match="run `mise run setup`.*--config FILE"):
+        run(parser().parse_args(["setup", command]))
+    assert recorded == []
+    assert sorted(path for path in tmp_path.rglob("*")) == before
+    assert not (standard_home / ".config/memory-worlds/setup.toml").exists()
+
+
+@pytest.mark.parametrize("command", ["doctor", "migrate", "pi-profile", "validate"])
+@pytest.mark.parametrize("placement", ["before", "after"])
+def test_explicit_config_overrides_the_default_in_either_position(
+    standard_home, tmp_path, recorded, command, placement, capsys
+):
+    save_config(
+        instance_config(tmp_path, "standard"), standard_home / ".config/memory-worlds/setup.toml"
+    )
+    named = tmp_path / "named/setup.toml"
+    save_config(instance_config(tmp_path, "named"), named)
+    flags = ["--config", str(named)]
+    arguments = ["setup", *flags, command] if placement == "before" else ["setup", command, *flags]
+    run(parser().parse_args(arguments))
+    assert selected_instance(command, recorded, capsys) == "named"
+
+
+@pytest.mark.parametrize("placement", ["before", "after"])
+def test_missing_explicit_config_never_falls_back_to_the_default(
+    standard_home, tmp_path, recorded, placement
+):
+    save_config(
+        instance_config(tmp_path, "standard"), standard_home / ".config/memory-worlds/setup.toml"
+    )
+    flags = ["--config", str(tmp_path / "absent.toml")]
+    arguments = (
+        ["setup", *flags, "doctor"] if placement == "before" else ["setup", "doctor", *flags]
+    )
+    with pytest.raises(MemoryError) as error:
+        run(parser().parse_args(arguments))
+    assert "no default" not in str(error.value)
+    assert recorded == []
+
+
+def test_bare_setup_and_init_create_the_default_through_the_wizard(
+    standard_home, monkeypatch, tmp_path, capsys
+):
+    selected = []
+
+    def wizard(path):
+        selected.append(path)
+        return instance_config(tmp_path, "fresh")
+
+    from memory_worlds import setup_interactive
+    from memory_worlds.setup_cli import run_setup_command
+
+    monkeypatch.setattr(setup_interactive, "wizard", wizard)
+    monkeypatch.setattr("builtins.input", lambda prompt: "no")
+    for arguments in (["setup"], ["setup", "init"]):
+        run_setup_command(parser().parse_args(arguments))
+    default = standard_home / ".config/memory-worlds/setup.toml"
+    assert selected == [default, default]
+    capsys.readouterr()
 
 
 def adoption_fixture(tmp_path, *, stale_kind="missing"):

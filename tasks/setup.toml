@@ -5,6 +5,20 @@ raw_args = true
 dir = "{{ env.MEMORY_WORLDS_SETUP_CWD | default(value=config_root) }}"
 run = 'uv run --project {{ config_root | quote }} --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- memory-worlds setup'
 
+["setup:doctor"]
+description = "Inspect an owned setup's identity, source schema and readiness"
+depends = ["python:deps"]
+raw_args = true
+dir = "{{ env.MEMORY_WORLDS_SETUP_CWD | default(value=config_root) }}"
+run = 'uv run --project {{ config_root | quote }} --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- memory-worlds setup doctor'
+
+["setup:migrate"]
+description = "Back up and add the current source_revisions table to a stopped local setup"
+depends = ["python:deps"]
+raw_args = true
+dir = "{{ env.MEMORY_WORLDS_SETUP_CWD | default(value=config_root) }}"
+run = 'uv run --project {{ config_root | quote }} --frozen --all-extras --python "${MEMORY_WORLDS_PYTHON:?}" -- memory-worlds setup migrate'
+
 ["setup:smoke"]
 description = "Verify owned local setup with real Docker, emulated models, restart and volume retention"
 depends = ["python:deps"]

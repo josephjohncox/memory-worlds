@@ -347,6 +347,21 @@ def test_local_wizard_creates_only_configuration_with_explicit_models(tmp_path):
     assert any("No daemon was initialized or started" in line for line in output)
 
 
+def test_wizard_offers_the_standard_per_user_roots_as_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+    values = local_answers(tmp_path)
+    values[3] = ""  # Accept the offered data directory.
+    values[5] = ""  # Accept the offered state directory.
+    respond, prompts = answers(values)
+    config = setup.wizard(tmp_path / "setup.toml", input_fn=respond, output_fn=lambda _: None)
+    assert config.data_dir == tmp_path / "xdg-data/memory-worlds/personal"
+    assert config.state_dir == tmp_path / "home/.local/state/memory-worlds/personal"
+    assert f"Local data directory [{config.data_dir}]: " in prompts
+    assert f"Private setup state directory [{config.state_dir}]: " in prompts
+
+
 @pytest.mark.parametrize("pi_enabled", [True, False])
 def test_wizard_can_omit_personal_suggestions(tmp_path, pi_enabled):
     values = local_answers(tmp_path)

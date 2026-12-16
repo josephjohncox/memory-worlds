@@ -5,11 +5,23 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from memory_worlds.setup_config import SetupConfig, save_config
+
+
+@pytest.mark.parametrize("operation", ["doctor", "migrate"])
+def test_maintenance_tasks_forward_to_the_existing_cli_with_locked_dependencies(operation):
+    root = Path(__file__).resolve().parents[1]
+    tasks = tomllib.loads((root / "tasks/setup.toml").read_text())
+    task, shared = tasks[f"setup:{operation}"], tasks["setup"]
+    assert task["depends"] == ["python:deps"] and task["raw_args"] is True
+    assert task["dir"] == shared["dir"]
+    assert task["run"] == shared["run"] + f" {operation}"
+    assert "--frozen" in task["run"]
 
 
 @pytest.mark.skipif(shutil.which("mise") is None, reason="real mise executable required")

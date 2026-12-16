@@ -341,6 +341,20 @@ _BARRIER_LOCK = threading.Lock()
 _GUARDS: ContextVar[dict[str, str]] = ContextVar("memory_worlds_guards", default={})
 
 
+def local_source_path(
+    data_dir: Path, authority_id: str, world_id: str, scope_id: str | UUID | None = None
+) -> Path:
+    """The one canonical local source-journal layout; it never touches the filesystem."""
+    from .scopes import scope_uuid, world_shared_scope_id
+
+    path = data_dir / "worlds" / world_id
+    if scope_id is not None:
+        sid = scope_uuid(scope_id)
+        if sid != world_shared_scope_id(authority_id, world_id):
+            path = path / "scopes" / sid
+    return path / "source.sqlite3"
+
+
 class Persistence:
     """One current authority, with an explicitly selected durable backend."""
 
@@ -428,14 +442,7 @@ class Persistence:
     def source_path(self, world_id: str, scope_id: str | UUID | None = None) -> Path:
         if self.is_postgres:
             raise InvalidRequest("PostgreSQL journals do not have SQLite file paths")
-        from .scopes import scope_uuid, world_shared_scope_id
-
-        path = self.data_dir / "worlds" / world_id
-        if scope_id is not None:
-            sid = scope_uuid(scope_id)
-            if sid != world_shared_scope_id(self.authority_id, world_id):
-                path = path / "scopes" / sid
-        return path / "source.sqlite3"
+        return local_source_path(self.data_dir, self.authority_id, world_id, scope_id)
 
     def _sqlite_engine(self, path: Path) -> Engine:
         for component in (path, *path.parents):

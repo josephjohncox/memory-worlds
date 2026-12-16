@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { MemoryWorldsClient, MemoryWorldsError, readTokenFile, scopeSelection } from "@josephjohncox/memory-worlds-pi/client";
 import { parseConfig } from "../dist/config.js";
-import { executeGraph, graphLimit, graphSelections } from "@josephjohncox/memory-worlds-pi/graph";
+import { executeGraph, GraphBindingError, graphLimit, graphSelections } from "@josephjohncox/memory-worlds-pi/graph";
 import { withSubagent, runPiSubagent, createIsolatedPiSession } from "@josephjohncox/memory-worlds-pi/orchestrator";
 import { expose, initialState, restoreState, scopeExposure, EXPOSURE_TYPE } from "../dist/state.js";
 import { proposeMemories, reviewMemories, validateReview } from "@josephjohncox/memory-worlds-pi/curation";
@@ -86,8 +86,8 @@ test("same-authority private exposure cannot be cleared by branching or compacti
 test("graph aliases never derive authority from cwd or accept unbound global fallback", () => {
   assert.equal(graphLimit(-10), 1); assert.equal(graphLimit(100), 20); assert.equal(graphLimit(4.9), 4);
   assert.throws(() => graphLimit(NaN), /limit/);
-  assert.throws(() => graphSelections({}, "project"), /unbound/);
-  assert.throws(() => graphSelections({ project: selection }, "both"), /global/);
+  assert.throws(() => graphSelections({}, "project"), error => error instanceof GraphBindingError && error.binding === "project" && /\/memory alias project WORLD SCOPE/.test(error.message));
+  assert.throws(() => graphSelections({ project: selection }, "both"), error => error instanceof GraphBindingError && error.binding === "global" && /\/memory alias global WORLD SCOPE/.test(error.message));
   assert.deepEqual(graphSelections({ project: selection, global: selection }, "both"), [selection]);
 });
 

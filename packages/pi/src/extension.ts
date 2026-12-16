@@ -9,7 +9,7 @@ import { aliasReference, MemoryWorldsClient, MemoryWorldsError, readTokenFile, s
 import { importDirectory, planDirectory, type DirectoryFormat, type DirectoryOptions } from "./imports.js";
 import { MemorySpool, type SpoolFlow } from "./spool.js";
 import { proposeMemories, reviewMemories, type MemoryProposal } from "./curation.js";
-import { executeGraph, graphSelections, type GraphArguments } from "./graph.js";
+import { executeGraph, GraphBindingError, graphSelections, type GraphArguments } from "./graph.js";
 import { loadConfig, type MemoryConfig } from "./config.js";
 import { ChatSharing } from "./sharing-session.js";
 import { CurationSuggestions } from "./suggestions.js";
@@ -492,6 +492,8 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     return { text, ref: { id: hit.id!, authority: hit.authority_id, ...where, remote: false } };
   };
   const report = (ctx: ExtensionContext, error: unknown) => {
+    // An unbound graph alias is a local refusal before any graph request: no connectivity claim, footer or selection changes.
+    if (error instanceof GraphBindingError) { ctx.ui.notify(error.message, "warning"); return; }
     // A daemon answer about meaning search says nothing about the connection, so the footer stays as it was.
     if (error instanceof MemoryWorldsError && error.code.startsWith("semantic_")) { ctx.ui.notify(error.message, "warning"); return; }
     if (error instanceof MemoryWorldsError && ["source_index_building", "source_recall_busy", "source_recall_timeout"].includes(error.code)) {
@@ -1200,12 +1202,16 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
     await connect(ctx, operation);
     operation.throwIfAborted();
     const { client, state } = ready();
+    const scope = input.scope ?? state.graphSelection ?? (input.action === "search" ? "both" : "project");
+    const bindings = { ...state.graphAliases, writeScope: state.writeScope, contextId: state.boundContext?.id };
     const recorded = { ...invocation };
     if (input.action === "add" && state.writeScope) {
+      // Refuse an unbound scope before recording selected text as a capture intent.
+      graphSelections(bindings, scope);
       const intent = immutableCapture(ctx, { id: state.writeScope.world_id, selectedScope: state.writeScope }, { source_id: invocation.sourceId, occurred_at: invocation.occurredAt, content: input.content ?? "", project: true });
       recorded.contextId = intent.context_id ?? null;
     }
-    const response = await executeGraph(client, { ...input, scope: input.scope ?? state.graphSelection ?? (input.action === "search" ? "both" : "project") }, { ...state.graphAliases, writeScope: state.writeScope, contextId: state.boundContext?.id }, recorded, operation);
+    const response = await executeGraph(client, { ...input, scope }, bindings, recorded, operation);
     operation.throwIfAborted();
     const identity = await client.identity(operation);
     operation.throwIfAborted();
@@ -1262,6 +1268,11 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
         }
         if (["search", "episodes", "add", "ingest"].includes(command)) {
           await connect(ctx);
+          const { state: selected } = ready();
+          const action = command === "ingest" ? "add" : command as GraphArguments["action"];
+          const scope = selected.graphSelection ?? (action === "search" ? "both" : "project");
+          // Resolve explicit targets before reading ingest text or recording an intent.
+          graphSelections(selected.graphAliases ?? {}, scope);
           let content = argument;
           if (command === "ingest") {
             const info = await stat(argument);
@@ -1273,7 +1284,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           const prior = ctx.sessionManager.getEntries().find(entry => entry.type === "custom" && entry.customType === PUBLICATION_INTENT_TYPE && (entry.data as { key?: string } | undefined)?.key === key);
           const intent = prior?.type === "custom" ? prior.data as { sourceId: string; occurredAt: string } : { key, sourceId: `pi:graph-command:${randomUUID()}`, occurredAt: new Date().toISOString() };
           if (["add", "ingest"].includes(command) && !prior) pi.appendEntry(PUBLICATION_INTENT_TYPE, intent);
-          const response = await graphOperation(ctx, { action: command === "ingest" ? "add" : command as "search" | "episodes" | "add", query: command === "search" ? argument : undefined, content: ["add", "ingest"].includes(command) ? content : undefined }, intent);
+          const response = await graphOperation(ctx, { action, scope, query: action === "search" ? argument : undefined, content: action === "add" ? content : undefined }, intent);
           ctx.ui.notify(cleanTerminal(JSON.stringify(response, null, 2)), "info"); return;
         }
         ctx.ui.notify("/graph status | project|global|both | search QUERY | episodes | add TEXT | ingest PATH | curate [NUMBER]. Bind aliases with /memory alias project|global WORLD SCOPE.", "info");

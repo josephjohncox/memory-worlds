@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -17,6 +18,25 @@ from .curation import CurationSettings
 from .errors import MemoryError
 from .semantic import SemanticSettings
 from .setup_files import check_path, private_read, write_private
+
+
+def _xdg_root(variable: str, fallback: str) -> Path:
+    """Standard base directory: an absolute XDG value, otherwise the HOME fallback."""
+    value = os.environ.get(variable, "")
+    return Path(value) if value and os.path.isabs(value) else Path.home() / fallback
+
+
+def default_config_path() -> Path:
+    """The one per-user setup configuration used when --config is not given."""
+    return _xdg_root("XDG_CONFIG_HOME", ".config") / "memory-worlds/setup.toml"
+
+
+def default_data_dir(instance: str) -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "memory-worlds" / instance
+
+
+def default_state_dir(instance: str) -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "memory-worlds" / instance
 
 
 def _url(value: str, *, origin: bool = False, secure: bool = False) -> str:
@@ -130,12 +150,8 @@ class SetupConfig(BaseModel):
     instance: str = Field(default="default", pattern=r"^[a-z][a-z0-9-]{0,39}$")
     mode: Literal["local", "hybrid"] = "local"
     owner: str = Field(default="owner", pattern=r"^[a-zA-Z0-9_-]{1,100}$")
-    data_dir: Path = Field(
-        default_factory=lambda data: Path.home() / ".local/share/memory-worlds" / data["instance"]
-    )
-    state_dir: Path = Field(
-        default_factory=lambda data: Path.home() / ".local/state/memory-worlds" / data["instance"]
-    )
+    data_dir: Path = Field(default_factory=lambda data: default_data_dir(data["instance"]))
+    state_dir: Path = Field(default_factory=lambda data: default_state_dir(data["instance"]))
     adopt_admin_file: Path | None = None
     host: Literal["127.0.0.1"] = "127.0.0.1"
     port: int = Field(default=8787, ge=1024, le=65535, strict=True)

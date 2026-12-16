@@ -24,7 +24,14 @@ from .curation import CurationSettings
 from .errors import MemoryError
 from .login import device_login
 from .models import World, WorldKind
-from .setup_config import CorporateSettings, EmbeddingSettings, ProviderSettings, SetupConfig
+from .setup_config import (
+    CorporateSettings,
+    EmbeddingSettings,
+    ProviderSettings,
+    SetupConfig,
+    default_data_dir,
+    default_state_dir,
+)
 from .setup_files import (
     check_path,
     ensure_private_dir,
@@ -476,7 +483,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
     mode = choice("Memory setup", ("local", "hybrid"), "local")
     instance = ask("Instance name", "personal" if mode == "local" else "work")
     owner = ask("Local owner", "owner")
-    data_dir = check_path(path("Local data directory", f"~/.local/share/memory-worlds/{instance}"))
+    data_dir = check_path(path("Local data directory", str(default_data_dir(instance))))
     if data_dir.exists() and not data_dir.is_dir():
         raise MemoryError("Local data path must be a directory")
     existing = data_dir.exists() and any(data_dir.iterdir())
@@ -496,7 +503,7 @@ def wizard(output_path: Path, *, input_fn=input, secret_fn=getpass, output_fn=pr
             ) from error
         if not re.fullmatch(r"mw_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}\n?", administrator):
             raise MemoryError("Local administrator file must contain one local API credential")
-    state_dir = path("Private setup state directory", f"~/.local/state/memory-worlds/{instance}")
+    state_dir = path("Private setup state directory", str(default_state_dir(instance)))
     if any(
         os.path.lexists(check_path(state_dir / name))
         for name in ("corporate.json", "connection.json")

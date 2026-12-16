@@ -391,17 +391,25 @@ def _file_identity(info: os.stat_result) -> tuple:
     )
 
 
-def _authority_snapshot(config: SetupConfig, destination: Path, deadline: float) -> str | None:
-    """Copy stable control/WAL bytes; SQLite never opens any original authority file.
+def _journal_snapshot(
+    directory_path: Path,
+    stem: str,
+    destination: Path,
+    deadline: float,
+    *,
+    limit: int | None = None,
+) -> str | None:
+    """Copy stable journal/WAL bytes; SQLite never opens any original journal file.
 
     Immutable mode ignores a WAL, while ordinary read-only SQLite can create or
     update its shared-memory sidecar. Let SQLite recover a private temporary copy
     instead. A changing, oversized, or busy source is explicitly unavailable.
     """
-    with _directory(config.data_dir) as directory, ExitStack() as opened:
+    limit = _DOCTOR_AUTHORITY_MAXIMUM if limit is None else limit
+    with _directory(directory_path) as directory, ExitStack() as opened:
         captured = {}
         for suffix in ("", "-wal", "-shm", "-journal"):
-            name = "control.sqlite3" + suffix
+            name = stem + suffix
             try:
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             except FileNotFoundError:
@@ -414,12 +422,12 @@ def _authority_snapshot(config: SetupConfig, destination: Path, deadline: float)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
                 return "mismatch"
             captured[name] = (fd, _file_identity(info))
-            if suffix == "-journal" or info.st_size > _DOCTOR_AUTHORITY_MAXIMUM:
+            if suffix == "-journal" or info.st_size > limit:
                 return "unavailable"
         total = sum(item[1][2] for item in captured.values() if item is not None)
-        if total > _DOCTOR_AUTHORITY_MAXIMUM:
+        if total > limit:
             return "unavailable"
-        for name in ("control.sqlite3", "control.sqlite3-wal"):
+        for name in (stem, stem + "-wal"):
             item = captured[name]
             if item is None:
                 continue
@@ -447,6 +455,10 @@ def _authority_snapshot(config: SetupConfig, destination: Path, deadline: float)
             if _file_identity(os.fstat(item[0])) != item[1]:
                 return "unavailable"
     return None
+
+
+def _authority_snapshot(config: SetupConfig, destination: Path, deadline: float) -> str | None:
+    return _journal_snapshot(config.data_dir, "control.sqlite3", destination, deadline)
 
 
 def _doctor_personal_credential(db: sqlite3.Connection, state: dict, token: str) -> str:
@@ -684,6 +696,7 @@ def doctor_setup(config: SetupConfig) -> dict:
         "url": config.url,
         "state": "missing",
         "authority": "not_checked",
+        "schema": "not_checked",
         "daemon": "stopped",
         "credentials": "not_checked",
         "personal_credential": "not_checked",
@@ -715,6 +728,11 @@ def doctor_setup(config: SetupConfig) -> dict:
         result.update(_doctor_inspect(config, state, credential))
         return result
     result.update(_doctor_inspect(config, state, credential))
+    if result["authority"] == "valid":
+        from .setup_migrate import schema_status
+
+        # Bounded private copies only; this is independent of graph/API readiness.
+        result["schema"] = schema_status(config, state)
     try:
         docker = _docker(environment)
         result["graph"] = (
