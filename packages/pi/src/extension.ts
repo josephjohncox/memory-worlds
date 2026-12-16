@@ -22,7 +22,41 @@ export interface ExtensionDependencies {
   review?: (selected: readonly MemoryProposal[], signal: AbortSignal) => Promise<unknown>;
   classifySharing?: (ctx: ExtensionContext, selected: readonly SharingCandidate[], settings: SharingSettings, signal: AbortSignal) => Promise<SharingDecision[]>;
 }
-const HELP = "/memory status | discover [WORLD] | worlds | read WORLD [SCOPE]|none | target WORLD SCOPE|off | scopes WORLD | world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE | agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation | identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none | import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only] | share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry | capture on|off|TEXT | suggestions | remember ID | search [--history] QUERY | meaning QUERY (needs semanticSearch) | get NUMBER_OR_ID | supersede OLD_ID REPLACEMENT_ID | mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries";
+/** Task-first help. Static text plus one local opt-in flag; it never contacts the service. */
+const shortHelp = (meaning: boolean) => [
+  "Memory Worlds, common commands:",
+  "/memory capture TEXT: save a private note",
+  "/memory search WORDS: find saved notes",
+  "/memory get N: open search result N",
+  "/memory supersede OLD_ID REPLACEMENT_ID: replace a note by stable IDs",
+  ...meaning ? ["/memory meaning QUERY: local meaning check"] : [],
+  "/memory help all: every command (Graphiti graph actions: /graph)",
+].join("\n");
+const FULL_HELP = [
+  "Memory Worlds, all /memory commands:",
+  "",
+  "Notes",
+  "  capture TEXT | capture on|off | search [--history] QUERY | get NUMBER_OR_ID | supersede OLD_ID REPLACEMENT_ID",
+  "  meaning QUERY (needs semanticSearch) | suggestions | remember ID",
+  "",
+  "Selection and discovery",
+  "  status | discover [WORLD] | worlds | scopes WORLD | read WORLD [SCOPE]|none | target WORLD SCOPE|off",
+  "  world-alias WORLD NAME|none | scope-alias WORLD SCOPE NAME|none | alias project|global WORLD SCOPE",
+  "",
+  "Identities",
+  "  agent UUID|@alias | run UUID|@alias|off | identities agent|run|invocation",
+  "  identity KIND create ALIAS NAME | identity KIND name REF NAME | identity KIND alias REF ALIAS|none",
+  "",
+  "Sharing and publication",
+  "  share WORLD SCOPE TEXT | sharing private|review WORLD SCOPE|auto WORLD SCOPE|pending|approve ID|dismiss ID|retry",
+  "  mounts | mount MOUNT,...|none | publish MOUNT WORLD TEXT | deliveries",
+  "",
+  "Import and queue",
+  "  import DIRECTORY [--preview] [--format FORMAT] [--source-timezone ZONE] [--fallback-timestamp ISO] [--all-branches] [--source-only]",
+  "  spool status|drain",
+  "",
+  "Graphiti graph actions use /graph.",
+].join("\n");
 const SOURCE_LIMIT = 5;
 const CAPTURE_INTENT_TYPE = "memory-worlds:capture-intent:v1";
 const PUBLICATION_INTENT_TYPE = "memory-worlds:publication-intent:v1";
@@ -160,6 +194,8 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
   let exposureUnknown = false;
   let chatSharing: ChatSharing | undefined;
   const signal = (ctx: { signal?: AbortSignal }, extra?: AbortSignal) => AbortSignal.any([lifecycle.signal, ...(ctx.signal ? [ctx.signal] : []), ...(extra ? [extra] : [])]);
+  /** Help is static and offline; absent configuration simply means no meaning opt-in. */
+  const showHelp = (ctx: ExtensionContext, all = false) => ctx.ui.notify(all ? FULL_HELP : shortHelp(config?.semanticSearch === true), "info");
   /** Local session data only. Never contacts the service. */
   const local = () => {
     if (!state || !config || lifecycle.signal.aborted) throw new CommandError("Memory Worlds is unavailable; check configuration and /reload");
@@ -793,12 +829,14 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
         let command = parsed?.[1] ?? "";
         let argument = parsed?.[2] ?? "";
         let rest = argument.trim().split(/\s+/).filter(Boolean);
+        // Text from the Capture editor is a note, even when it reads `on` or `off`.
+        let literalCapture = false;
         if (!command && ctx.hasUI) {
           command = await ctx.ui.select("Memory Worlds", ["status", "discover", "worlds", "mounts", "search", "capture", "sharing", "agent", "run", "identities", "import", "deliveries"]) ?? "";
           if (["search", "capture"].includes(command)) {
             const text = await ctx.ui.editor(command === "capture" ? "Capture selected text to private memory" : "Search memory evidence");
             if (!text?.trim()) return;
-            argument = text; rest = [text];
+            argument = text; rest = [text]; literalCapture = command === "capture";
           }
           if (["agent", "run"].includes(command)) {
             const kind = command as "agent" | "run", items = await (await remote(ctx)).client.identities(kind, signal(ctx));
@@ -840,9 +878,9 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           }
         }
         operation.throwIfAborted();
-        if (!command || command === "help") { ctx.ui.notify(HELP, "info"); return; }
+        if (!command || command === "help") { showHelp(ctx, command === "help" && argument.trim() === "all"); return; }
         // Local controls only restrict or inspect local policy; they work without a daemon.
-        if (command === "capture" && argument === "off") {
+        if (command === "capture" && argument === "off" && !literalCapture) {
           const mine = local().state;
           renew(true);
           if (connectivity === "connecting") connectivity = "not connected";
@@ -878,7 +916,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           if (!spool) throw new CommandError("Configure an absolute private spoolDirectory first");
           ctx.ui.notify(JSON.stringify(await spool.status()), "info"); return;
         }
-        if (!REMOTE_COMMANDS.has(command) && command !== "sharing") { ctx.ui.notify(HELP, "info"); return; }
+        if (!REMOTE_COMMANDS.has(command) && command !== "sharing") { showHelp(ctx); return; }
         const { client, state, config } = await remote(ctx);
         operation.throwIfAborted();
         if (command === "status") { ctx.ui.notify(cleanTerminal(JSON.stringify(await status(ctx), null, 2)), "info"); return; }
@@ -1016,7 +1054,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
         if (command === "capture") {
           const text = argument;
           const target = await privateTarget(ctx);
-          if (text === "on") {
+          if (text === "on" && !literalCapture) {
             state.captureAuthority = target.authority_id;
             const flowAllowed = await verifyFlow(ctx);
             if (!flowAllowed || exposureUnknown || scopeUnsafe() || state.exposedAuthorities.some(id => id !== target.authority_id) || (state.captureAuthority && state.captureAuthority !== target.authority_id)) throw new CommandError("A clean session is required after reading another authority or private scope");
@@ -1098,7 +1136,7 @@ export function registerMemoryWorlds(pi: ExtensionAPI, dependencies: ExtensionDe
           pending = deliveries.filter(item => item.state === "pending").length; paint(ctx);
           ctx.ui.notify(cleanTerminal(deliveries.map(item => `${item.id}: ${item.state} → ${item.destination_mount_id}/${item.world_id}`).join("\n") || "No deliveries"), "info"); return;
         }
-        ctx.ui.notify(HELP, "info");
+        showHelp(ctx);
       } catch (error) { if (started === epoch) report(ctx, error); }
     },
   });

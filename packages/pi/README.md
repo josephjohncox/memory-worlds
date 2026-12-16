@@ -61,26 +61,39 @@ HTTP supports a local daemon or SSH tunnel; other hosts require HTTPS.
 
 ## First use
 
-In Pi, inspect what your credential can access. For a manual installation, first
+With a guided profile, which already selects its private notes scope, save a note,
+search for it and open the first result:
+
+```text
+/memory capture Bearing fixture: use ceramic bearings. The steel bearings failed the heat test.
+/memory search bearing fixture
+/memory get 1
+```
+
+`/memory help` lists these commands; `/memory help all` lists every command. In the
+`/memory` selector, Capture opens an editor and saves exactly what you type, even
+the words `on` or `off`. Typing `/memory capture on` or `/memory capture off` is
+instead the explicit switch for future user/assistant capture, which the service
+checks against the audience before it starts.
+
+### Manual profile selection
+
+With a manual profile, first inspect what your credential can access and
 [create a private scope](https://github.com/josephjohncox/memory-worlds/blob/main/docs/chat-import.md#create-a-private-archive-scope)
 if discovery shows only a world-shared scope; a writer role on that world is sufficient.
-Then select reads and the existing private write destination:
+Then select reads and the existing private write destination, and check the result:
 
 ```text
 /memory discover
 /memory read WORLD_ID READ_SCOPE_UUID
 /memory target PERSONAL_WORLD_ID PRIVATE_SCOPE_UUID
-/memory capture Bearing fixture: use ceramic bearings. The steel bearings failed the heat test.
-/memory search bearing fixture
-/memory get EPISODE_ID_FROM_SEARCH
 /memory status
 ```
 
 Use IDs returned by discovery. An existing `@alias` can replace a world or scope
 ID. The private target must be an `agent-persistent` or `invocation-private`
 scope that your credential can write. Reading a scope never selects a write
-destination. `/memory capture on` enables future user/assistant capture after
-the service checks the audience; `/memory capture off` stops it.
+destination. Then run the three commands above.
 
 Pi starts and chats normally without the memory service: session start makes no
 request and the status bar reads `memory: not connected`. The first explicit
@@ -114,9 +127,16 @@ Optional and off by default: `/memory meaning QUERY` is a manual check of up to
 eight selected local scopes of short notes for one supporting excerpt, or `no_support`.
 It needs `"semanticSearch": true` in the Pi profile, a literal `127.0.0.1` or `[::1]`
 service URL, and the daemon's own `[semantic]` local models, which you install
-yourself. With the profile off, Pi makes no request. It is not keyword search
-and never falls back to it; at most 64 notes and 32,000 characters are
-considered, so select fewer scopes if it refuses. `/memory get 1` opens the original.
+yourself. Guided setup writes that flag only into the generated personal profile
+when `setup.toml` contains `[semantic]`; work and corporate profiles never get
+it, a manual profile sets the field explicitly, and daemon environment variables
+enable only the daemon. Removing `[semantic]` and applying setup turns both off.
+Do not hand-edit generated JSON. With the profile off, Pi makes no request. It is
+not keyword search and never falls back to it. The daemon sends raw note text to
+the local model. Set `OLLAMA_NO_CLOUD=1` on the Ollama server first. At most 64
+notes and 32,000 characters are considered; an over-limit selection is refused
+entirely, so use keyword search for a broad collection. `/memory get 1` opens the
+original.
 See the [Pi reference](https://github.com/josephjohncox/memory-worlds/blob/main/docs/reference/pi.md#optional-local-meaning-check).
 
 `/memory` opens the interactive selector. The bottom status bar shows connectivity,

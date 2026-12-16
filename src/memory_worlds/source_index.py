@@ -29,6 +29,7 @@ import json
 import re
 import time
 import unicodedata
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -180,20 +181,13 @@ def lexical_terms(query: str) -> list[str]:
     return terms
 
 
-def snippet(content: str, terms: list[str], limit: int = SNIPPET_LIMIT) -> str:
-    """A short window around the earliest query term, counted in code points."""
-
-    # Match on original character offsets, including after text such as “Straße”.
-    def folded(value: str) -> str:
-        return "".join(
-            c for c in unicodedata.normalize("NFD", value.lower()) if not unicodedata.combining(c)
-        )
-
-    wanted = {folded(term) for term in terms}
-    at = next(
-        (word.start() for word in _TOKEN.finditer(content) if folded(word.group()) in wanted), 0
+def _fold_token(value: str) -> str:
+    return "".join(
+        c for c in unicodedata.normalize("NFD", value.lower()) if not unicodedata.combining(c)
     )
-    begin = max(0, at - 48)
+
+
+def _render_snippet(content: str, begin: int, limit: int) -> str:
     leading = begin > 0
     budget = limit - (1 if leading else 0)
     trailing = begin + budget < len(content)
@@ -205,6 +199,86 @@ def snippet(content: str, terms: list[str], limit: int = SNIPPET_LIMIT) -> str:
     if trailing and len(body) < limit:
         body += "\u2026"
     return body[:limit]
+
+
+def _snippet_budget(begin: int, length: int, limit: int) -> int:
+    budget = limit - (1 if begin > 0 else 0)
+    if begin + budget < length:
+        budget -= 1
+    return max(budget, 0)
+
+
+def _snippet_covers(begin: int, span_start: int, span_end: int, length: int, limit: int) -> bool:
+    return 0 <= begin <= span_start and begin + _snippet_budget(begin, length, limit) >= span_end
+
+
+def _snippet_begin(span_start: int, span_end: int, length: int, limit: int) -> int | None:
+    """Earliest slice that keeps the span, preferring 48 code points of context."""
+    preferred = max(0, span_start - 48)
+    for begin in range(preferred, span_start + 1):
+        if _snippet_covers(begin, span_start, span_end, length, limit):
+            return begin
+    return None
+
+
+def snippet(content: str, terms: list[str], limit: int = SNIPPET_LIMIT) -> str:
+    """Exact code-point slice around the earliest richest query-term cluster.
+
+    A single term, no match, or a note that already fits the limit keeps the
+    window starting at most 48 code points before the earliest match. A longer
+    note with several terms takes one pass over original token offsets and the
+    earliest span that fits the most distinct terms. Ellipses mark a cut edge.
+    """
+
+    # Match on original character offsets, including after text such as “Straße”.
+    wanted = {_fold_token(term) for term in terms}
+    if len(wanted) <= 1 or len(content) <= limit:
+        at = next(
+            (
+                word.start()
+                for word in _TOKEN.finditer(content)
+                if _fold_token(word.group()) in wanted
+            ),
+            0,
+        )
+        return _render_snippet(content, max(0, at - 48) if wanted else 0, limit)
+
+    window: deque[tuple[int, int, str]] = deque()
+    counts: dict[str, int] = {}
+    distinct = 0
+    best: tuple[tuple[int, int, int], int, int] | None = None
+    length = len(content)
+    target = len(wanted)
+    for word in _TOKEN.finditer(content):
+        term = _fold_token(word.group())
+        if term not in wanted:
+            continue
+        window.append((word.start(), word.end(), term))
+        counts[term] = counts.get(term, 0) + 1
+        if counts[term] == 1:
+            distinct += 1
+        while len(window) > 1 and not _snippet_covers(
+            window[0][0], window[0][0], window[-1][1], length, limit
+        ):
+            _start, _end, old = window.popleft()
+            counts[old] -= 1
+            if counts[old] == 0:
+                distinct -= 1
+                del counts[old]
+        if not window:
+            continue
+        span_start, span_end = window[0][0], window[-1][1]
+        candidate = (distinct, -span_start, -span_end)
+        if best is None or candidate > best[0]:
+            best = (candidate, span_start, span_end)
+        if distinct == target:
+            break
+    if best is None:
+        return _render_snippet(content, 0, limit)
+    begin = _snippet_begin(best[1], best[2], length, limit)
+    if begin is None:
+        return _render_snippet(content, max(0, best[1] - 48), limit)
+    return _render_snippet(content, begin, limit)
 
 
 def _run(connection, statement: str, parameters: dict | None = None):

@@ -97,11 +97,18 @@ for Ollama. It does not receive a curation API key.
 
 ### Local short-note meaning
 
-Meaning is off unless you add `[semantic]` (or set the two model environment
-variables when running the daemon directly). Setup does not enable it by default
-or turn it on in generated Pi profiles. It is not a startup request, a keyword
-fallback, or a graph embedding setting. The daemon does not reuse extraction or
-embedding credentials.
+Meaning is off unless `[semantic]` is present. That section is the one opt-in.
+`setup apply` then writes `"semanticSearch": true` only in the generated local
+personal Pi profile (`pi-personal.json`), for both local and hybrid setups.
+Work and direct corporate profiles never receive the field. The field is absent
+by default. Remove `[semantic]` and apply again to disable both the daemon
+settings and the personal profile flag. Do not hand-edit generated JSON: setup
+refuses a managed file whose recorded hash changed outside setup.
+
+A manual Pi profile still sets `"semanticSearch"` itself. Environment variables
+on a daemon you start directly enable only that daemon; they do not change a Pi
+profile. Meaning is not a startup request, a keyword fallback, or a graph
+embedding setting. The daemon does not reuse extraction or embedding credentials.
 
 ```toml
 [semantic]
@@ -122,10 +129,11 @@ through a reverse proxy: a proxy on the same host can appear to be a local clien
 scopes, at most 64 current short notes, 2,400 characters each and 32,000
 characters in total. The daemon sends the query and up to 32,000 characters of
 raw note text to Ollama for embedding. It sends the query and up to three of
-those notes again for verification. Oversized selections fail so you can select
-fewer scopes or use keyword search. The response is one exact current span of at
-most 320 characters, or `no_support`. Memory Worlds does not write, cache, or log
-query text, note text, or embeddings for this operation.
+those notes again for verification. An over-limit selection is refused entirely,
+not truncated or partially searched. For a broad collection, use keyword search
+(`/memory search`) or select fewer scopes. The response is one exact current span
+of at most 320 characters, or `no_support`. Memory Worlds does not write, cache,
+or log query text, note text, or embeddings for this operation.
 
 The process receives `MEMORY_WORLDS_SEMANTIC_EMBEDDING_MODEL`,
 `MEMORY_WORLDS_SEMANTIC_VERIFIER_MODEL`, and `MEMORY_WORLDS_SEMANTIC_ORIGIN`.
@@ -298,6 +306,10 @@ not overwrite global Pi or MCP client configuration.
 | `mcp-personal.json`, `mcp-work.json` | Optional MCP configuration examples for their corresponding local credentials |
 
 All generated Pi profiles disable automatic retrieval, capture and sharing.
+When `[semantic]` is present, only `pi-personal.json` also contains
+`"semanticSearch": true`. `pi-work.json` and `pi-corporate.json` never do, and
+the field is omitted again after you remove the section and apply. Do not edit
+those generated files by hand.
 For example, when `state_dir = "~/.local/state/memory-worlds/local"`:
 
 ```sh

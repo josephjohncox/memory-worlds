@@ -910,6 +910,71 @@ test("local off and private controls, help and unknown words need no daemon", as
   assert.equal(saved.captureEnabled, false); assert.equal(saved.writeScope, undefined);
 });
 
+test("the interactive Capture editor saves exact text, including literal on and off, without changing automatic capture", async () => {
+  for (const [overrides, widget] of [[{}, /capture off/], [{ automaticCapture: true }, /capture on/]]) {
+    const f = fixture(overrides); await f.run("session_start", { reason: "startup" });
+    f.ctx.hasUI = true;
+    let note = "";
+    f.ctx.ui.select = async () => "capture";
+    f.ctx.ui.editor = async () => note;
+    const texts = ["on", "off", " on\n", "off  \nsecond line"];
+    for (const text of texts) { note = text; await f.command(""); }
+    assert.deepEqual(f.captures.map(item => item.input.content), texts);
+    assert.deepEqual(f.captures.map(item => [item.worldId, item.scopeId]), texts.map(() => ["private", privateScope]));
+    assert.match(f.widgets.get("memory-worlds"), widget);
+    assert(!f.notices.some(notice => notice.type === "error"));
+  }
+});
+
+test("typed capture on and off remain explicit switches and save no note", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  await f.command("capture on");
+  assert.match(f.widgets.get("memory-worlds"), /capture on/);
+  await f.command("capture off");
+  assert.match(f.widgets.get("memory-worlds"), /capture off/);
+  assert.deepEqual(f.captures, []);
+  assert(!f.notices.some(notice => notice.type === "error"));
+});
+
+test("cancelling or blanking the Capture editor neither connects nor changes state", async () => {
+  const f = fixture(); await f.run("session_start", { reason: "startup" });
+  f.ctx.hasUI = true;
+  f.ctx.ui.select = async () => "capture";
+  const entries = f.entries.length, notices = f.notices.length;
+  for (const answer of [undefined, "", "  \n\t"]) { f.ctx.ui.editor = async () => answer; await f.command(""); }
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.captures, []);
+  assert.equal(f.entries.length, entries);
+  assert.equal(f.notices.length, notices);
+  assert.match(f.widgets.get("memory-worlds"), /^memory: not connected • capture off/);
+});
+
+test("short and full help are task-first, offline and show meaning only when opted in", async () => {
+  const absent = fixture();
+  // No session start: neither configuration nor state exists yet.
+  for (const text of ["", "help", "bogus", "help everything"]) {
+    await absent.command(text);
+    const help = absent.notices.at(-1).text;
+    assert.equal(absent.notices.at(-1).type, "info", text);
+    for (const phrase of ["capture TEXT", "search WORDS", "get N", "supersede OLD_ID REPLACEMENT_ID", "help all", "/graph"]) assert(help.includes(phrase), `${text}: ${phrase}`);
+    assert.doesNotMatch(help, /meaning|import DIRECTORY|capture on\|off/, text);
+    assert(help.split("\n").length < 10, "short help stays short");
+  }
+  await absent.command("help all");
+  const full = absent.notices.at(-1).text;
+  for (const phrase of ["capture TEXT", "capture on|off", "search [--history] QUERY", "get NUMBER_OR_ID", "supersede OLD_ID REPLACEMENT_ID", "meaning QUERY (needs semanticSearch)", "suggestions", "remember ID", "discover [WORLD]", "sharing private|review", "publish MOUNT WORLD TEXT", "import DIRECTORY", "spool status|drain", "/graph"]) assert(full.includes(phrase), phrase);
+  assert.deepEqual(absent.calls, []);
+  assert.equal(absent.entries.length, 0);
+
+  const opted = fixture({ semanticSearch: true }); await opted.run("session_start", { reason: "startup" });
+  opted.client.identity = async () => { throw new Error("blackholed"); };
+  for (const text of ["", "help", "bogus"]) { await opted.command(text); assert.match(opted.notices.at(-1).text, /meaning QUERY/, text); }
+  await opted.command("help all");
+  assert.match(opted.notices.at(-1).text, /import DIRECTORY/);
+  assert.deepEqual(opted.calls, [], "help never uses the service");
+  assert(!opted.notices.some(notice => notice.type === "error"));
+});
+
 test("a never-connected shutdown does no service or spool work; reopening preserves the capture window with or without aliases", async () => {
   const folder = await mkdtemp(join(tmpdir(), "mw-never-connected-"));
   try {
@@ -1236,6 +1301,8 @@ test("/memory supersede is a user-only link in the approved private target that 
   f.client.supersedeSource = async (to, oldId, replacement) => { links.push({ to, oldId, replacement }); return { revision: { old_id: oldId, replacement_id: replacement, actor_id: "alice", superseded_at: timestamp }, replayed: links.length > 1 }; };
   f.client.getSource = async id => episode({ id, content: "opened" });
   await f.command("help");
+  assert.match(f.notices.at(-1).text, /supersede OLD_ID REPLACEMENT_ID/); assert.match(f.notices.at(-1).text, /search WORDS/);
+  await f.command("help all");
   assert.match(f.notices.at(-1).text, /supersede OLD_ID REPLACEMENT_ID/); assert.match(f.notices.at(-1).text, /search \[--history\] QUERY/);
   assert(![...f.tools.keys()].some(name => /supersede/.test(name)), "the model gets no supersede tool");
   await f.command("search bearing");

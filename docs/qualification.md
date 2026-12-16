@@ -45,8 +45,13 @@ mise run qualify:recall -- --output /tmp/recall.json
 ```
 
 The runner checks dated revisions, exact terms, paraphrases, distractions, and
-scope denials on a disposable journal. Pass `--ollama-model INSTALLED_MODEL` to
-also compare paired configuration-edit tasks with recall off and on. See the
+scope denials on a disposable journal. Keyword previews are an exact slice of at
+most 320 code points. Several query terms use the earliest original-offset window
+that fits the most distinct terms, so a later cluster stays visible. One term, no
+match, and a note already inside the limit stay on the earliest match.
+Source-search tests cover that preview and notes ordinary search must not reveal.
+Pass `--ollama-model INSTALLED_MODEL` to also compare paired configuration-edit
+tasks with recall off and on. See the
 [protocol and sample results](reference/qualification.md#explicit-source-recall).
 
 ## Isolated kind cluster and OIDC

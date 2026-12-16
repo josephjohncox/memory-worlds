@@ -1177,3 +1177,226 @@ def test_postgres_supersede_excludes_stale_sources(tmp_path):
             store.get_source(owner, newer.id, selected)
     finally:
         store.persistence.close()
+
+
+def _preview_body(value: str) -> str:
+    body = value[1:] if value.startswith("\u2026") else value
+    if body.endswith("\u2026"):
+        body = body[:-1]
+    return body
+
+
+def test_keyword_preview_shows_late_term_clusters_without_leaking_controls(tmp_path):
+    """Late distinct-term clauses stay visible; hidden notes stay hidden.
+
+    The ordered ids and exact clauses are the current contract for this synthetic
+    corpus. Seeing the clause in the ranked preview is a deterministic stand-in
+    for opening that note, not a usability measurement.
+    """
+    store = MemoryStore(tmp_path)
+    world, token = store.bootstrap("alice")
+    owner = store.authenticate(token)
+    padding = "pad " * 90
+    notes = [
+        (
+            "late-nitride",
+            f"nitride intro {padding}nitride spindle retains vacuum seal batch seventeen",
+            datetime(2026, 1, 2, tzinfo=UTC),
+        ),
+        ("late-nitride-partial", "nitride weather note", datetime(2026, 5, 1, tzinfo=UTC)),
+        ("late-nitride-other", "spindle spare stored nearby", datetime(2026, 5, 2, tzinfo=UTC)),
+        (
+            "late-cedar",
+            f"cedar preface {padding}cedar loom accepts shuttle tension nine",
+            datetime(2026, 1, 3, tzinfo=UTC),
+        ),
+        ("late-cedar-partial", "cedar scent only", datetime(2026, 5, 3, tzinfo=UTC)),
+        ("late-cedar-other", "loom maintenance log", datetime(2026, 5, 4, tzinfo=UTC)),
+        (
+            "late-quartz",
+            f"quartz aside {padding}quartz filament anneal dwells twelve minutes",
+            datetime(2026, 1, 4, tzinfo=UTC),
+        ),
+        ("late-quartz-partial", "quartz sample unlabeled", datetime(2026, 5, 5, tzinfo=UTC)),
+        ("late-quartz-other", "filament drawer count", datetime(2026, 5, 6, tzinfo=UTC)),
+        (
+            "late-kelp",
+            f"kelp mention {padding}kelp iodine harvest landed at pier four",
+            datetime(2026, 1, 5, tzinfo=UTC),
+        ),
+        ("late-kelp-partial", "kelp salad recipe", datetime(2026, 5, 7, tzinfo=UTC)),
+        ("late-kelp-other", "harvest calendar blank", datetime(2026, 5, 8, tzinfo=UTC)),
+        (
+            "early-maple",
+            "maple rivet torque holds at forty. "
+            + padding
+            + "maple rivet torque mentioned again without the holding value",
+            datetime(2026, 2, 1, tzinfo=UTC),
+        ),
+        ("early-maple-partial", "maple leaf note", datetime(2026, 6, 1, tzinfo=UTC)),
+        ("early-maple-other", "rivet inventory", datetime(2026, 6, 2, tzinfo=UTC)),
+        (
+            "early-birch",
+            "prefix note. birch gasket solvent evaporates cleanly. "
+            + padding
+            + "birch gasket solvent appears late too",
+            datetime(2026, 2, 2, tzinfo=UTC),
+        ),
+        ("early-birch-partial", "birch pollen count", datetime(2026, 6, 3, tzinfo=UTC)),
+        ("early-birch-other", "gasket shelf empty", datetime(2026, 6, 4, tzinfo=UTC)),
+        (
+            "wrong-acme",
+            "acme nitride spindle vacuum washer overlaps a different entity",
+            datetime(2026, 3, 1, tzinfo=UTC),
+        ),
+        (
+            "irrelevant-lunch",
+            "office lunch plan remains on the whiteboard",
+            datetime(2026, 3, 2, tzinfo=UTC),
+        ),
+        (
+            "stable-open",
+            "stable open contract keeps the full birch gasket sentence visible",
+            datetime(2026, 3, 3, tzinfo=UTC),
+        ),
+    ]
+    for source_id, content, when in notes:
+        store.capture(owner, world.id, episode(source_id, content, when, project=False))
+    scope = _private_scope(store, owner, world)
+    older = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "stale-old",
+        "obsolete recipe STALEONLYMARKER9f3a",
+        datetime(2020, 1, 1, tzinfo=UTC),
+    )
+    current = _capture(
+        store,
+        owner,
+        world,
+        scope,
+        "stale-new",
+        "current recipe without the retired marker",
+        datetime(2026, 4, 1, tzinfo=UTC),
+    )
+    store.supersede_source(
+        owner, world.id, scope.id, SourceSupersede(old_id=older.id, replacement_id=current.id)
+    )
+    private_scope = store.create_scope(
+        owner, world.id, CreateScope(kind=ScopeKind.AGENT_PERSISTENT, name="Other notes")
+    )
+    _capture(
+        store,
+        owner,
+        world,
+        private_scope,
+        "private-note",
+        "separate recipe DENIEDONLYMARKER9f3a",
+        datetime(2026, 4, 2, tzinfo=UTC),
+    )
+
+    expected = {
+        "late-nitride": (
+            ["wrong-acme", "late-nitride", "late-nitride-partial", "late-nitride-other"],
+            "nitride spindle retains vacuum seal batch seventeen",
+        ),
+        "late-cedar": (
+            ["late-cedar", "late-cedar-other", "late-cedar-partial"],
+            "cedar loom accepts shuttle tension nine",
+        ),
+        "late-quartz": (
+            ["late-quartz", "late-quartz-other", "late-quartz-partial"],
+            "quartz filament anneal dwells twelve minutes",
+        ),
+        "late-kelp": (
+            ["late-kelp", "late-kelp-other", "late-kelp-partial"],
+            "kelp iodine harvest landed at pier four",
+        ),
+        "early-maple": (
+            ["early-maple", "early-maple-other", "early-maple-partial"],
+            "maple rivet torque holds at forty",
+        ),
+        "early-birch": (
+            ["early-birch", "stable-open", "early-birch-other", "early-birch-partial"],
+            "birch gasket solvent evaporates cleanly",
+        ),
+    }
+    by_source = {source_id: content for source_id, content, _when in notes}
+    queries = {
+        "late-nitride": "nitride spindle vacuum",
+        "late-cedar": "cedar loom shuttle",
+        "late-quartz": "quartz filament anneal",
+        "late-kelp": "kelp iodine harvest",
+        "early-maple": "maple rivet torque",
+        "early-birch": "birch gasket solvent",
+    }
+    for source_id, (order, gold) in expected.items():
+        hits = store.search(owner, [world.id], queries[source_id], limit=10)
+        assert [hit.source_id for hit in hits] == order
+        ranked = hits[order.index(source_id)]
+        assert ranked.source_id == source_id
+        assert order.index(source_id) < 3
+        assert gold in ranked.snippet
+        assert _preview_body(ranked.snippet) in by_source[source_id]
+        assert len(ranked.snippet) <= 320
+
+    assert store.search(owner, [world.id], "xylophone zebrafish aquarium") == []
+    wrong_gold = "globex nitride spindle vacuum contract signed"
+    wrong = store.search(owner, [world.id], "globex nitride spindle vacuum")
+    assert wrong and all(wrong_gold not in hit.snippet for hit in wrong)
+
+    selected = [ScopeSelection(world_id=world.id, scope_id=scope.id)]
+    ordinary = store.search(owner, [], "STALEONLYMARKER9f3a", scopes=selected)
+    assert ordinary == []
+    history = store.search(
+        owner, [], "STALEONLYMARKER9f3a", scopes=selected, include_superseded=True
+    )
+    assert {hit.source_id: hit.superseded_by for hit in history} == {"stale-old": current.id}
+    opened_old = store.get_source(owner, older.id, selected)
+    assert opened_old.content == older.content and opened_old.superseded_by == current.id
+
+    assert store.search(owner, [world.id], "DENIEDONLYMARKER9f3a") == []
+    child, _private, _receipt = _delegate(store, owner, world)
+    with pytest.raises(Forbidden) as denied:
+        store.search(
+            child,
+            [],
+            "DENIEDONLYMARKER9f3a",
+            scopes=[ScopeSelection(world_id=world.id, scope_id=private_scope.id)],
+        )
+    assert "DENIEDONLYMARKER9f3a" not in str(denied.value)
+    stable = store.get_source(
+        owner,
+        store.search(owner, [world.id], "stable open contract")[0].id,
+        [ScopeSelection(world_id=world.id, scope_id=world.scope_id)],
+    )
+    assert stable.source_id == "stable-open"
+    assert stable.content == by_source["stable-open"]
+
+
+def test_keyword_preview_keeps_single_term_short_and_accent_slices():
+    late = "café intro " + ("pad " * 90) + "café résumé approved together"
+    clustered = source_index.snippet(late, ["café", "résumé"])
+    assert "café résumé approved together" in clustered
+    assert "café intro" not in clustered
+    assert _preview_body(clustered) in late
+    decomposed = source_index.snippet(late, ["cafe\u0301", "re\u0301sume\u0301"])
+    assert decomposed == clustered
+
+    short = "short birch gasket note"
+    assert source_index.snippet(short, ["birch", "gasket"]) == short
+    assert source_index.snippet("abcdef", ["zzz"]) == "abcdef"
+    assert source_index.snippet("abcdef", []) == "abcdef"
+    single = source_index.snippet(("xxxx " * 80) + "uniquephrase marker", ["uniquephrase"])
+    assert single == "…xx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx uniquephrase marker"
+    assert single.startswith("…") and "uniquephrase" in single
+    early = (
+        "maple rivet torque holds at forty. "
+        + ("pad " * 90)
+        + "maple rivet torque mentioned again without the holding value"
+    )
+    preview = source_index.snippet(early, ["maple", "rivet", "torque"])
+    assert preview.startswith("maple rivet torque holds at forty.")
+    assert "mentioned again" not in preview
