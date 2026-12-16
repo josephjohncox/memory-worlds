@@ -1,6 +1,6 @@
 {
   "name": "memory-worlds-opencode",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "Apache-2.0",
   "description": "Native OpenCode tools for scoped Memory Worlds discovery, recall and private capture",
   "type": "module",

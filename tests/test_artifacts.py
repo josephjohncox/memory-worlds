@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from memory_worlds import __version__
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/audit-artifacts.py"
 specification = importlib.util.spec_from_file_location("artifact_audit", SCRIPT)
@@ -236,7 +238,7 @@ def claude_files() -> dict[str, bytes]:
 def test_current_client_distributions_pass_audit(tmp_path, kind):
     path = tmp_path / "client.tar.gz"
     write_tar(path, opencode_files() if kind == "opencode" else claude_files())
-    audit.audit_distribution(path, kind, "0.3.0")
+    audit.audit_distribution(path, kind, __version__)
 
 
 @pytest.mark.parametrize(
@@ -260,7 +262,7 @@ def test_native_package_rejects_invalid_identity_or_module_exports(tmp_path, cha
     path = tmp_path / "client.tgz"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="metadata|module|exports"):
-        audit.audit_distribution(path, "opencode", "0.3.0")
+        audit.audit_distribution(path, "opencode", __version__)
 
 
 def test_native_package_requires_the_declared_modules_and_approved_license(tmp_path):
@@ -269,12 +271,12 @@ def test_native_package_requires_the_declared_modules_and_approved_license(tmp_p
     del files["package/dist/service.js"]
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="required modules"):
-        audit.audit_distribution(path, "opencode", "0.3.0")
+        audit.audit_distribution(path, "opencode", __version__)
     files = opencode_files()
     files["package/LICENSE"] = b"different license"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="license differs"):
-        audit.audit_distribution(path, "opencode", "0.3.0")
+        audit.audit_distribution(path, "opencode", __version__)
 
 
 @pytest.mark.parametrize("field", ["name", "version", "license"])
@@ -287,7 +289,7 @@ def test_claude_package_rejects_invalid_manifest_identity(tmp_path, field):
     path = tmp_path / "client.tar.gz"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="metadata mismatch"):
-        audit.audit_distribution(path, "claude", "0.3.0")
+        audit.audit_distribution(path, "claude", __version__)
 
 
 @pytest.mark.parametrize("change", ["inline-token", "alternate-command", "missing-file-setting"])
@@ -308,7 +310,7 @@ def test_claude_mcp_requires_configured_runtime_and_private_credential_reference
     path = tmp_path / "client.tar.gz"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="credential|module command"):
-        audit.audit_distribution(path, "claude", "0.3.0")
+        audit.audit_distribution(path, "claude", __version__)
 
 
 def test_claude_archive_rejects_unexpected_files_and_license_changes(tmp_path):
@@ -317,12 +319,12 @@ def test_claude_archive_rejects_unexpected_files_and_license_changes(tmp_path):
     files["memory-worlds-claude/operator-settings.json"] = b"{}"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="Claude archive requires"):
-        audit.audit_distribution(path, "claude", "0.3.0")
+        audit.audit_distribution(path, "claude", __version__)
     files = claude_files()
     files["memory-worlds-claude/LICENSE"] = b"different license"
     write_tar(path, files)
     with pytest.raises(audit.AuditFailure, match="license differs"):
-        audit.audit_distribution(path, "claude", "0.3.0")
+        audit.audit_distribution(path, "claude", __version__)
 
 
 def test_claude_archive_is_deterministic_and_excludes_untracked_inputs(tmp_path, monkeypatch):
@@ -347,8 +349,8 @@ def test_claude_archive_is_deterministic_and_excludes_untracked_inputs(tmp_path,
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    left = build.claude_archive(first, "0.3.0", 1_792_612_800)
-    right = build.claude_archive(second, "0.3.0", 1_792_612_800)
+    left = build.claude_archive(first, __version__, 1_792_612_800)
+    right = build.claude_archive(second, __version__, 1_792_612_800)
     assert left.read_bytes() == right.read_bytes()
     assert audit.members(left) == reviewed
     with tarfile.open(left, "r:gz") as archive:
@@ -374,7 +376,7 @@ def test_release_versions_include_both_new_client_packages(tmp_path, monkeypatch
     monkeypatch.setattr(build, "ROOT", root)
     monkeypatch.setattr(build, "CHART", root / "deploy/helm/memory-worlds")
     assert build.versions() == dict.fromkeys(
-        ("python", "pi", "opencode", "claude", "chart", "app"), "0.3.0"
+        ("python", "pi", "opencode", "claude", "chart", "app"), __version__
     )
     path = root / (
         "packages/opencode/package.json"
