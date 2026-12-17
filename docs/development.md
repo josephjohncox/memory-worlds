@@ -48,10 +48,12 @@ remain defined by the checked-in configuration.
 | `mise run test -- tests/test_scopes.py` | Pass additional arguments directly to pytest |
 | `mise run format` | Apply the locked Ruff formatter |
 | `mise run pi:verify` | Check and test the native Pi package |
-| `mise run setup:pi -- --profile /absolute/path/pi-personal.json [-- PI_ARGS...]` | Build the Pi extension and start the pinned Pi with it and that explicit profile; see [Start Pi from this checkout](setup.md#start-pi-from-this-checkout) |
+| `mise run setup:pi [-- [--config FILE \| --profile /absolute/path/pi-personal.json] [-- PI_ARGS...]]` | Build the Pi extension and start the pinned Pi with it and the applied default setup's personal profile, a named applied setup's (`--config`), or one manual absolute profile (`--profile`); see [Start Pi from this checkout](setup.md#start-pi-from-this-checkout) |
 | `mise run pi:smoke` | Run real Pi runtime, scoped service, and classifier-driven sharing smokes |
 | `mise run cli -- --help` | Run the current Memory Worlds CLI |
-| `mise run setup` | Launch guided local/hybrid configuration and provisioning |
+| `mise run setup` | Launch guided local/hybrid configuration and provisioning; the default setup file is `$XDG_CONFIG_HOME/memory-worlds/setup.toml` (`~/.config/memory-worlds/setup.toml`) |
+| `mise run setup:doctor [-- --config FILE]` | Run `setup doctor` with locked Python dependencies, including the source schema check, against the default setup or `FILE` |
+| `mise run setup:migrate [-- --config FILE]` | Run `setup migrate` with locked Python dependencies against the default setup or `FILE`; see [Update a local installation](setup.md#update-a-local-installation) |
 | `mise run setup:smoke` | Verify an isolated actual local setup with Docker and model emulators |
 | `mise run graph:backend-up` | Start FalkorDB for a daemon running directly on the host |
 | `mise run graph:up` | Build and start the configured API and graph Compose stack |

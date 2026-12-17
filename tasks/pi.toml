@@ -27,8 +27,8 @@ depends = ["pi:deps", "python:deps"]
 run = ["npm run smoke --prefix packages/pi", "node packages/pi/test/startup-audit.mjs --runs 1 --latency-ms 0", "npm run smoke:service --prefix packages/pi", "npm run smoke:sharing --prefix packages/pi"]
 
 ["setup:pi"]
-description = "Start Pi with this checkout's Memory Worlds extension and one explicit profile: --profile /absolute/path/pi-personal.json [-- PI_ARGS...]"
-depends = ["pi:build"]
+description = "Start Pi with this checkout's Memory Worlds extension and the applied default setup's personal profile; optional --config FILE or --profile /absolute/path/pi-personal.json, then [-- PI_ARGS...]"
+depends = ["pi:build", "python:deps"]
 raw_args = true
 run = "node packages/pi/scripts/setup-pi.mjs"
 

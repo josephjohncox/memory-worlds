@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
 from .errors import Conflict, MemoryError
 from .models import ScopeSelection
-from .setup_config import load_config
+from .setup_config import SetupConfig, load_config
 from .setup_files import check_path, load_state, private_read, write_private
 
 
@@ -62,6 +63,35 @@ def connection(config_file: Path, profile: str) -> dict:
     if profile == "personal":
         result["writeScope"] = result["readScopes"][0]
     return result
+
+
+_PI_PROFILE_MAXIMUM = 65536
+
+
+def pi_profile_path(config: SetupConfig) -> Path:
+    """Return the applied personal Pi profile after verifying setup's own record of it.
+
+    Offline and local only: it reads the state file and the generated profile, never a
+    credential, and it never selects another profile when this one is unavailable.
+    """
+    if not config.pi_profiles:
+        raise MemoryError("this setup does not generate Pi profiles (pi_profiles = false)")
+    if not os.path.lexists(config.path("state.json")):
+        raise MemoryError("this setup has not been applied; run `mise run setup -- apply`")
+    state = load_state(config)
+    if state.get("stage") != "complete":
+        raise MemoryError("setup state is incomplete; run `mise run setup -- apply`")
+    personal = state["resources"].get("personal")
+    if not isinstance(personal, dict):
+        raise MemoryError("this setup has no applied personal profile")
+    path = config.path("pi-personal.json")
+    expected = state["files"].get(str(path))
+    if not isinstance(expected, str) or not os.path.lexists(path):
+        raise MemoryError("the personal Pi profile is missing; run `mise run setup -- apply`")
+    content = private_read(path, maximum=_PI_PROFILE_MAXIMUM, managed=True)
+    if hashlib.sha256(content).hexdigest() != expected:
+        raise Conflict("the personal Pi profile changed outside setup; review it and re-apply")
+    return path
 
 
 def mcp_fragment(client: str, profile: dict) -> bytes:

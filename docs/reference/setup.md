@@ -9,9 +9,14 @@ separately.
 
 ## Configuration
 
-Save the TOML outside the checkout in a private directory. This local example
-uses placeholder models and endpoints; configure providers you operate and the
-actual embedding dimension they return.
+Save the TOML outside the checkout in a private directory. The default is
+`$XDG_CONFIG_HOME/memory-worlds/setup.toml`, or `~/.config/memory-worlds/setup.toml`
+when `XDG_CONFIG_HOME` is unset, empty or not an absolute path. Every `setup`
+operation reads it when `--config` is absent; `--config FILE` replaces it. No
+historical, named or project-local file is ever tried instead, and there is no
+other environment override. This local example uses placeholder models and
+endpoints; configure providers you operate and the actual embedding dimension
+they return.
 
 ```toml
 instance = "local"
@@ -52,6 +57,12 @@ only when the endpoint accepts batches. The adapter splits bulk work into
 sequential requests, restores response order and checks the configured minimum
 vector dimensions. This transport setting can change without rebuilding graph
 generations. It is not valid in `[extraction]`.
+
+When `data_dir` or `state_dir` is omitted, setup uses
+`$XDG_DATA_HOME/memory-worlds/INSTANCE` and `$XDG_STATE_HOME/memory-worlds/INSTANCE`,
+falling back to `~/.local/share` and `~/.local/state` under the same rule. The
+wizard offers the same values. Explicit paths, such as the example above, are used
+exactly as written.
 
 `data_dir` and `state_dir` must be separate dedicated directories. API and graph
 ports must differ and bind `127.0.0.1`. Setup refuses a remote Docker context.
@@ -161,7 +172,8 @@ are available for [local](../../deploy/setup/local.toml) and
 
 ## Commands and supported changes
 
-All commands accept `--config FILE`:
+All commands accept `--config FILE`, before or after the command name. Without
+it they use the default setup file; only `setup` and `setup init` may create it:
 
 | Command | Effect |
 | --- | --- |
@@ -171,8 +183,10 @@ All commands accept `--config FILE`:
 | `setup connect` | Authenticate as a corporate user and record selected access |
 | `setup apply` | Provision or recover local identities, credentials and profiles while the API is stopped |
 | `setup run` | Start the owned graph and serve the API in the foreground |
-| `setup doctor` | Inspect ownership, credential bindings and readiness |
+| `setup doctor` | Inspect ownership, credential bindings, source schema and readiness |
+| `setup migrate [--backup-dir DIR]` | With everything stopped, back up local journals and add the missing `source_revisions` table; see [source journal maintenance](#source-journal-maintenance) |
 | `setup down` | Remove the owned graph containers/network after the API stops; retain data |
+| `setup pi-profile` | Print `{"profile": PATH}` for the applied personal Pi profile; offline, no token or service access; see [launch from a checkout](#generated-files-and-client-profiles) |
 | `setup service install [--start]` | Register the applied installation for user-login startup; optionally start now |
 | `setup service start`, `stop`, `restart`, `status` | Control or inspect the registered user service |
 | `setup service uninstall` | Stop and unregister the user service; retain installation data |
@@ -214,7 +228,8 @@ the wizard's apply step. It does not start it immediately. A declined apply
 does not install a service.
 
 The generated definition launches the exact installed Python interpreter with
-`-I -m memory_worlds.cli setup run --config` and the absolute TOML path. Isolated
+`-I -m memory_worlds.cli setup run --config` and the absolute TOML path in effect
+at installation; a later change to the default does not rebind it. Isolated
 Python ignores ambient import-path overrides. It does not
 launch a shell, mise or uv. Keep that Python environment and checkout available
 at their installed paths. To move or replace the runtime, uninstall the service
@@ -321,6 +336,17 @@ The `env -u` options prevent global URL/token overrides from redirecting the
 chosen profile. Use independent chats for the audiences described in the
 [hybrid guide](../hybrid.md#pi-profiles-and-mixed-sessions).
 
+From a source checkout, `mise run setup:pi` starts the pinned Pi with the
+extension and the applied default setup's `pi-personal.json`; `--config FILE`
+selects a named applied setup instead, and `--profile /absolute/FILE` is the
+mutually exclusive manual alternative (see the
+[setup guide](../setup.md#start-pi-from-this-checkout)). The default and named
+forms ask the checkout's `.venv/bin/python` to run `setup pi-profile`, which
+refuses when Pi profile generation is disabled, the setup is unapplied,
+incomplete or changed since apply, or the profile is missing or no longer matches
+the hash setup recorded. It never chooses `pi-work.json`, `pi-corporate.json` or
+another setup as a substitute, reads no token file and contacts no service.
+
 Private directories use mode `0700`; managed secret/state files use `0600`.
 Keep operator credentials out of routine agents. Managed files, locks and
 authority SQLite files must each have one hard link. Setup refuses linked
@@ -340,6 +366,7 @@ authority or a working provider:
 | --- | --- |
 | `state` | Setup receipt and managed runtime-file consistency |
 | `authority` | Recorded authority and provisioning metadata in durable control storage |
+| `schema` | `ready`, `migration_needed` (run `setup migrate`), `unsupported` (differs beyond the one supported addition), or `not_checked` (authority not valid, or inspection exceeded a bound or changed). Independent of `graph` and `api` |
 | `credentials` | Managed credential-file consistency |
 | `personal_credential` | Personal token's offline binding to expected credential ID, user and agent; revocation and native non-admin shape |
 | `daemon` | Ownership-lock status |
@@ -356,11 +383,61 @@ after inspection. Inspection permits two attempts within two seconds and at
 most 64 MiB across control storage and sidecars. Concurrent changes or storage
 beyond the bound produce an unavailable diagnostic.
 
+The `schema` check makes a separate private snapshot of control, outbox and each
+scope journal derived from control `scopes`, within five seconds, 256 journals and
+the same 64 MiB total. It inspects only the copies, so a running daemon's journals
+get no new sidecars. Larger or busy inputs report `not_checked`.
+
 Doctor sends no bearer credentials over HTTP: a daemon can exit and its port
 can be reused between inspection and the health request. `api = "health_ready"`
 means only that `/healthz` and `/readyz` returned success. Healthy API and graph
 checks do not establish extraction or embedding availability. Actual processing
 uses the explicitly configured providers, which may be remote.
+
+## Source journal maintenance
+
+`setup migrate` uses the default setup when `--config FILE` is absent, and
+refuses with an explanation when that file does not exist; it never creates it.
+It handles one additive
+change: add the current `source_revisions` table to an existing local SQLite
+source journal. It does not run at startup or change note contents, credentials,
+secrets, the graph, PostgreSQL, or a remote store. Daemon startup still initializes
+control and outbox tables as before. Migration requires both journals to be complete.
+
+It takes the setup lock, the stopped daemon lock, then the authority maintenance
+guard, and holds all three through inventory, preflight, backup, DDL and
+verification. It refuses a running daemon, a setup whose configuration or
+ownership no longer matches, and any state outside the contract:
+
+- journals come only from control `scopes` through the canonical source path; the
+  journal and sidecars must be owned regular files with one hard link, in real
+  directories, with no rollback journal, and a missing journal is never created;
+- control and outbox must be complete, and a source journal may lack only
+  `source_revisions`; any other missing table or column, an object named
+  `source_revisions` that is not a table, or malformed revisions refuse the whole
+  inventory before any database changes;
+- bounds are 2,000 scopes, 32 GiB of journals and enough free space at the backup.
+
+When nothing is missing it reports `current` and writes nothing. Otherwise it
+writes a unique 0700 directory `schema-<time>-<id>` with 0600 files: one SQLite
+backup-API copy of control, outbox and every source journal (including WAL
+contents, with bounded busy retry), converted to self-contained rollback-mode
+files. Each copy passes `PRAGMA quick_check`, and each source copy matches its
+episode digest. `manifest.json`, with file digests, is published last; a failed
+backup removes its unpublished files. The destination is `state_dir/backups/` or
+an existing owned 0700 `--backup-dir` outside the data directory. Each backup
+contains plaintext notes from all local scopes and control records with credential
+hashes. It does not copy token files. Do not put the backup in a synchronized folder.
+
+DDL then runs per journal in its own transaction. If it stops partway, the backup
+is retained, nothing is restored, and rerunning repairs only journals still
+missing the table. Verification requires every journal to be current, episodes
+unchanged and migrated journals to pass `quick_check`.
+
+This is a cold local SQLite backup, not a full native graph backup. The logical
+authority backup requires the current tables, so it cannot back up a journal that
+is missing `source_revisions`. Setup does not delete old backups. Another local
+process holding the authority maintenance lock can make migration wait.
 
 ## Acceptance check
 

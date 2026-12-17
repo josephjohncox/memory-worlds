@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 from pathlib import Path
 
 from .errors import MemoryError
-from .setup_config import SetupConfig, load_config
+from .setup_config import SetupConfig, default_config_path, load_config
 from .setup_files import check_path, private_read
 
 
 def add_setup_parser(subparsers) -> None:
     parser = subparsers.add_parser("setup", help="configure and manage local or hybrid memory")
-    default = Path.home() / ".config/memory-worlds/default/setup.toml"
-    parser.add_argument("--config", type=Path, default=default)
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="setup TOML; default is $XDG_CONFIG_HOME/memory-worlds/setup.toml "
+        "(~/.config/memory-worlds/setup.toml)",
+    )
     parser.add_argument(
         "--service",
         action="store_true",
@@ -28,7 +33,9 @@ def add_setup_parser(subparsers) -> None:
         "connect": "authenticate and select corporate access as an ordinary user",
         "apply": "create or recover local identities, private credentials, and profiles",
         "run": "start the owned graph and run the local API in the foreground",
-        "doctor": "inspect configured identity, resources, and readiness",
+        "doctor": "inspect configured identity, resources, schema, and readiness",
+        "migrate": "add the current source_revisions table to stopped local journals, backed up",
+        "pi-profile": "print the verified generated personal Pi profile path of an applied setup",
         "down": "stop the owned graph after the foreground API has stopped",
     }
     for name, help_value in help_text.items():
@@ -36,6 +43,12 @@ def add_setup_parser(subparsers) -> None:
         operation.add_argument("--config", type=Path, default=argparse.SUPPRESS)
         if name in ("apply", "init"):
             operation.add_argument("--adopt-admin-file", type=Path)
+        if name == "migrate":
+            operation.add_argument(
+                "--backup-dir",
+                type=Path,
+                help="existing owned 0700 directory for the backup; default is under state_dir",
+            )
         if name == "init":
             operation.add_argument(
                 "--service",
@@ -132,6 +145,15 @@ def run_setup_command(args):
     install_service = getattr(args, "service", False)
     if install_service and command not in (None, "init"):
         raise MemoryError("--service is available only with setup or setup init")
+    if args.config is None:
+        args.config = default_config_path()
+        # Only setup and setup init may create the default; every other operation
+        # needs an existing configuration and never falls back to another one.
+        if command not in (None, "init") and not os.path.lexists(args.config):
+            raise MemoryError(
+                f"no default setup configuration at {args.config}; "
+                "run `mise run setup` to create it or pass --config FILE"
+            )
     if command in (None, "init"):
         from .setup_interactive import wizard
 
@@ -169,6 +191,10 @@ def run_setup_command(args):
         return service_setup(
             config, args.config, args.service_command, start=getattr(args, "start", False)
         )
+    if command == "pi-profile":
+        from .client_setup import pi_profile_path
+
+        return {"profile": str(pi_profile_path(config))}
     if command == "validate":
         return validate_setup(config)
     if command == "plan":
@@ -191,6 +217,10 @@ def run_setup_command(args):
         from .setup_runtime import doctor_setup
 
         return doctor_setup(config)
+    if command == "migrate":
+        from .setup_migrate import migrate_setup
+
+        return migrate_setup(config, backup_dir=args.backup_dir)
     if command == "down":
         from .setup_runtime import down_setup
 

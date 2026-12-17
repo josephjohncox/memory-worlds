@@ -40,7 +40,8 @@ if you do not already have one.
 ## Configure
 
 If guided setup generated a personal profile, select it when launching Pi.
-For the default local instance named `personal`:
+For the default local instance named `personal` (setup's state directory is
+`$XDG_STATE_HOME/memory-worlds/personal`, or `~/.local/state/memory-worlds/personal`):
 
 ```sh
 env -u MEMORY_WORLDS_URL -u MEMORY_WORLDS_TOKEN_FILE \
@@ -48,9 +49,12 @@ env -u MEMORY_WORLDS_URL -u MEMORY_WORLDS_TOKEN_FILE \
 ```
 
 For another instance, use its configured state directory and profile path.
-From a source checkout, `mise run setup:pi -- --profile /absolute/path/pi-personal.json`
-builds this package and starts the pinned Pi with it for that invocation only, without
-changing your Pi installation; see
+From a source checkout, `mise run setup:pi` builds this package and starts the
+pinned Pi with the applied default setup's `pi-personal.json` for that invocation
+only, without changing your Pi installation. `mise run setup:pi -- --config FILE`
+selects another applied setup, and `--profile /absolute/path/pi-personal.json` is
+the mutually exclusive manual alternative. Ordinary installed Pi startup, which
+reads `MEMORY_WORLDS_CONFIG` or `~/.pi/agent/memory-worlds.json`, is unchanged. See
 [Start Pi from this checkout](https://github.com/josephjohncox/memory-worlds/blob/main/docs/setup.md#start-pi-from-this-checkout).
 The generated profile already selects its private notes scope. Hybrid setup also
 generates separate local work-research and direct corporate profiles; see

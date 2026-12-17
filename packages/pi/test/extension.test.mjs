@@ -674,6 +674,44 @@ test("graph command retries retain their original context after read selection r
 });
 
 
+test("graph on an unbound generated profile refuses locally with alias guidance and changes nothing", async () => {
+  const f = fixture();
+  await f.run("session_start", { reason: "startup" }); await f.connect();
+  const footer = f.widgets.get("memory-worlds"), saved = JSON.stringify(f.entries), mark = f.calls.length, notices = f.notices.length;
+  assert.match(footer, /^memory: online/);
+  await f.commands.get("graph").handler("search bearing", f.ctx);
+  await f.commands.get("graph").handler("episodes", f.ctx);
+  await f.commands.get("graph").handler("both", f.ctx);
+  await f.commands.get("graph").handler("project", f.ctx);
+  await f.commands.get("graph").handler("add synthetic note must not be recorded", f.ctx);
+  await f.commands.get("graph").handler("ingest /nonexistent/no-read-without-scope.md", f.ctx);
+  await f.commands.get("graph").handler("global", f.ctx);
+  const fresh = f.notices.slice(notices);
+  assert.equal(fresh.length, 7);
+  assert(fresh.every(notice => notice.type === "warning"), JSON.stringify(fresh));
+  for (const notice of fresh.slice(0, -1)) assert.match(notice.text, /\/memory alias project WORLD SCOPE/);
+  assert.match(fresh.at(-1).text, /\/memory alias global WORLD SCOPE/);
+  assert.equal(f.widgets.get("memory-worlds"), footer, "a missing binding is not a connection failure");
+  assert.equal(JSON.stringify(f.entries), saved, "no intent, selection or exposure state is recorded");
+  const dispatched = f.calls.slice(mark);
+  for (const name of ["searchScopes", "searchMounts", "episodes", "captureScope", "publishScope"]) assert(!dispatched.includes(name), `unexpected ${name} dispatch`);
+});
+
+test("a both graph request fails closed when only one alias is bound and never falls back", async () => {
+  const selected = { world_id: "private", scope_id: privateScope };
+  const f = fixture({ graphAliases: { project: selected } });
+  await f.run("session_start", { reason: "startup" }); await f.connect();
+  const footer = f.widgets.get("memory-worlds"), saved = JSON.stringify(f.entries), mark = f.calls.length;
+  await assert.rejects(f.tools.get("graph").execute("g", { action: "search", query: "bearing", scope: "both" }, undefined, undefined, f.ctx), /\/memory alias global WORLD SCOPE/);
+  await f.commands.get("graph").handler("search bearing", f.ctx);
+  assert.equal(f.notices.at(-1).type, "warning");
+  assert.match(f.notices.at(-1).text, /\/memory alias global WORLD SCOPE/);
+  assert.equal(f.widgets.get("memory-worlds"), footer);
+  assert.equal(JSON.stringify(f.entries), saved);
+  const dispatched = f.calls.slice(mark);
+  for (const name of ["searchScopes", "episodes", "captureScope"]) assert(!dispatched.includes(name), `unexpected ${name} dispatch`);
+});
+
 test("a proven run-shared audience can feed automatic invocation-private capture", async () => {
   const selected = { world_id: "private", scope_id: privateScope };
   const f = fixture({ writeScope: selected, automaticCapture: true, retrieval: { enabled: true } });

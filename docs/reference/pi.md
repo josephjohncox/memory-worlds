@@ -354,7 +354,11 @@ The native `graph` tool supports:
 
 Limits are floored and clamped to 1..20. Search defaults to both aliases; add and
 episodes default to project. `/graph project`, `/graph global`, or `/graph both`
-select an override. An unbound alias fails explicitly.
+select an override. An unbound alias fails closed, including for `both`, with no
+fallback to another alias. `/graph` shows a warning that names
+`/memory alias project WORLD SCOPE` or `/memory alias global WORLD SCOPE`. No graph
+request is made, selections stay unchanged, and the footer does not report the
+service as offline. Aliases are never bound automatically.
 
 Search returns entities and facts with scope provenance and record IDs. Episodes
 returns recent source records. Adds require the alias to match the configured

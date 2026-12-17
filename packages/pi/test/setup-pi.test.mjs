@@ -21,21 +21,36 @@ writeFileSync(process.env.FAKE_PI_OUT, JSON.stringify({ argv: process.argv.slice
 if (process.env.FAKE_PI_MODE === "exit7") process.exit(7);
 if (process.env.FAKE_PI_MODE === "signal") process.kill(process.pid, "SIGTERM");
 `;
+// Stands in for the checkout's Python resolver; the real resolver is covered by the Python test suite.
+const fakePythonSource = nodePath => `#!${nodePath}
+const { writeFileSync } = require("node:fs");
+const keep = key => key.startsWith("MEMORY_WORLDS_") || ["HOME", "XDG_CONFIG_HOME", "SYNTHETIC_PROVIDER_KEY"].includes(key);
+writeFileSync(process.env.FAKE_PY_OUT, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), env: Object.fromEntries(Object.entries(process.env).filter(([key]) => keep(key))) }));
+if (process.env.FAKE_PY_MODE === "fail") { console.error("no default setup configuration; run \`mise run setup\` or pass --config FILE"); process.exit(1); }
+const reply = process.env.FAKE_PY_REPLY ?? JSON.stringify({ profile: process.env.FAKE_PY_PROFILE });
+process.stdout.write(reply);
+`;
 
-let dir, profilePath, fakePath, outPath;
+let dir, profilePath, fakePath, fakePython, outPath, pythonOut;
 before(async () => {
   dir = await realpath(await mkdtemp(join(tmpdir(), "memory-worlds-setup-pi-")));
   profilePath = join(dir, "pi-personal.json");
   fakePath = join(dir, "fake-pi.mjs");
+  fakePython = join(dir, "fake-python");
   outPath = join(dir, "fake-pi-out.json");
+  pythonOut = join(dir, "fake-python-out.json");
   await writeFile(profilePath, JSON.stringify(validProfile));
   await writeFile(fakePath, fakePi);
+  await writeFile(fakePython, fakePythonSource(process.execPath), { mode: 0o755 });
 });
 after(async () => { await rm(dir, { recursive: true, force: true }); });
 
 const base = () => ({ PATH: process.env.PATH ?? "", FAKE_PI_OUT: outPath });
 const captured = async () => JSON.parse(await readFile(outPath, "utf8"));
-const fresh = () => rm(outPath, { force: true });
+const fresh = () => Promise.all([rm(outPath, { force: true }), rm(pythonOut, { force: true })]);
+const resolverEnv = (extra = {}) => ({ ...base(), FAKE_PY_OUT: pythonOut, FAKE_PY_PROFILE: profilePath, ...extra });
+const resolverOptions = (extra = {}) => ({ piCli: fakePath, python: fakePython, cwd: dir, ...extra });
+const resolverCall = async () => JSON.parse(await readFile(pythonOut, "utf8"));
 async function rejectsBeforeLaunch(argv, pattern, env = base()) {
   await fresh();
   await assert.rejects(launch(argv, env, { piCli: fakePath }), pattern);
@@ -44,16 +59,20 @@ async function rejectsBeforeLaunch(argv, pattern, env = base()) {
 
 describe("arguments", () => {
   test("split launcher options from Pi arguments at the first separator", () => {
-    assert.deepEqual(parseArguments(["--profile", "/p.json", "--", "--model", "x", "--", "-p", "hi"]), { profile: "/p.json", piArgs: ["--model", "x", "--", "-p", "hi"] });
-    assert.deepEqual(parseArguments(["--profile", "/p.json"]), { profile: "/p.json", piArgs: [] });
-    assert.deepEqual(parseArguments(["--profile", "/p.json", "--"]), { profile: "/p.json", piArgs: [] });
+    assert.deepEqual(parseArguments(["--profile", "/p.json", "--", "--model", "x", "--", "-p", "hi"]), { profile: "/p.json", config: undefined, piArgs: ["--model", "x", "--", "-p", "hi"] });
+    assert.deepEqual(parseArguments(["--profile", "/p.json"]), { profile: "/p.json", config: undefined, piArgs: [] });
+    assert.deepEqual(parseArguments(["--config", "named.toml", "--"]), { profile: undefined, config: "named.toml", piArgs: [] });
+    assert.deepEqual(parseArguments([]), { profile: undefined, config: undefined, piArgs: [] });
+    assert.deepEqual(parseArguments(["--", "--model", "x"]), { profile: undefined, config: undefined, piArgs: ["--model", "x"] });
   });
-  test("require one explicit profile and reject stray launcher arguments", () => {
-    assert.throws(() => parseArguments([]), /--profile is required/);
-    assert.throws(() => parseArguments(["--", "--model", "x"]), /--profile is required/);
+  test("reject stray, repeated, valueless and mutually exclusive launcher selections", () => {
     assert.throws(() => parseArguments(["--profile"]), /requires an absolute path/);
+    assert.throws(() => parseArguments(["--config"]), /requires a setup file path/);
     assert.throws(() => parseArguments(["--profile", "/a.json", "--profile", "/b.json"]), /only once/);
+    assert.throws(() => parseArguments(["--config", "a", "--config", "b"]), /only once/);
     assert.throws(() => parseArguments(["--profile", "/a.json", "--model", "x"]), /after --/);
+    assert.throws(() => parseArguments(["--profile", "/a.json", "--config", "b.toml"]), /mutually exclusive/);
+    assert.throws(() => parseArguments(["--config", "b.toml", "--profile", "/a.json"]), /mutually exclusive/);
     assert.deepEqual(parseArguments(["--help"]), { help: true });
   });
   test("document the explicit profile, per-invocation extension selection and unchanged Pi settings", () => {
@@ -118,10 +137,73 @@ describe("launch", () => {
   });
 });
 
-describe("profile selection", () => {
-  test("have no implicit profile", async () => {
-    await rejectsBeforeLaunch([], /--profile is required/);
+describe("setup-selected profile", () => {
+  test("flagless launch resolves the default setup with fixed argv, scrubbed environment and the invocation directory", async () => {
+    await fresh();
+    const project = join(dir, "project");
+    await mkdir(project, { recursive: true });
+    const environment = resolverEnv({ MEMORY_WORLDS_URL: "http://evil.test", MEMORY_WORLDS_CONFIG: join(dir, "other.json"), MEMORY_WORLDS_TOKEN_FILE: "/evil", HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg"), MISE_ORIGINAL_CWD: project });
+    const hostile = ["--model", "$(touch shell-injected)"];
+    assert.equal(await launch(["--", ...hostile], environment, { piCli: fakePath, python: fakePython }), 0);
+    const resolver = await resolverCall();
+    assert.deepEqual(resolver.argv, ["-I", "-m", "memory_worlds.cli", "setup", "pi-profile"]);
+    assert.equal(resolver.cwd, project);
+    assert.deepEqual(resolver.env, { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") });
+    const seen = await captured();
+    assert.equal(seen.cwd, project);
+    assert.deepEqual(seen.argv, ["--no-extensions", "--extension", root, ...hostile]);
+    assert.deepEqual(seen.env, { MEMORY_WORLDS_CONFIG: profilePath });
+    assert(!(await readdir(dir)).includes("shell-injected"));
   });
+  test("a named setup is passed as one literal argument and still preserves the working directory", async () => {
+    await fresh();
+    const named = "relative dir/$(touch injected) setup.toml";
+    assert.equal(await launch(["--config", named], resolverEnv(), resolverOptions()), 0);
+    const resolver = await resolverCall();
+    assert.deepEqual(resolver.argv, ["-I", "-m", "memory_worlds.cli", "setup", "pi-profile", `--config=${named}`]);
+    assert.equal(resolver.cwd, dir);
+    assert.equal((await captured()).env.MEMORY_WORLDS_CONFIG, profilePath);
+    assert(!(await readdir(dir)).includes("injected"));
+  });
+  test("a manual profile never invokes the setup resolver", async () => {
+    await fresh();
+    assert.equal(await launch(["--profile", profilePath], resolverEnv(), resolverOptions()), 0);
+    await assert.rejects(readFile(pythonOut), { code: "ENOENT" });
+  });
+  test("help and argument errors never invoke the resolver or Pi", async () => {
+    await fresh();
+    assert.equal(await launch(["--help"], resolverEnv(), resolverOptions()), 0);
+    await assert.rejects(launch(["--config", "a.toml", "--profile", profilePath], resolverEnv(), resolverOptions()), /mutually exclusive/);
+    await assert.rejects(readFile(pythonOut), { code: "ENOENT" });
+    await assert.rejects(readFile(outPath), { code: "ENOENT" });
+  });
+  test("a resolver refusal stops before Pi, reports its message and selects nothing else", async () => {
+    await fresh();
+    await assert.rejects(launch([], resolverEnv({ FAKE_PY_MODE: "fail" }), resolverOptions()), /run `mise run setup` or pass --config FILE/);
+    await assert.rejects(readFile(outPath), { code: "ENOENT" });
+  });
+  test("reject resolver output that is not exactly one absolute profile path", async () => {
+    for (const reply of ["not json", "[]", "null", JSON.stringify({ profile: "relative.json" }), JSON.stringify({ profile: profilePath, extra: 1 }), JSON.stringify({ path: profilePath }), JSON.stringify({ profile: 7 })]) {
+      await fresh();
+      await assert.rejects(launch([], resolverEnv({ FAKE_PY_REPLY: reply }), resolverOptions()), /invalid profile selection/, reply);
+      await assert.rejects(readFile(outPath), { code: "ENOENT" });
+    }
+  });
+  test("still validate a resolved profile with the extension parser", async () => {
+    const invalid = join(dir, "resolved-invalid.json");
+    await writeFile(invalid, JSON.stringify({ ...validProfile, token: "plaintext" }));
+    await fresh();
+    await assert.rejects(launch([], resolverEnv({ FAKE_PY_PROFILE: invalid }), resolverOptions()), /Invalid Memory Worlds profile/);
+    await assert.rejects(readFile(outPath), { code: "ENOENT" });
+  });
+  test("require the pinned checkout Python", async () => {
+    await fresh();
+    await assert.rejects(launch([], resolverEnv(), resolverOptions({ python: join(dir, "absent-python") })), /pinned Python environment is missing/);
+    await assert.rejects(readFile(outPath), { code: "ENOENT" });
+  });
+});
+
+describe("profile selection", () => {
   test("reject a relative profile path", async () => {
     await rejectsBeforeLaunch(["--profile", "pi-personal.json"], /absolute path/);
   });
@@ -220,7 +302,7 @@ describe("mise task", () => {
     const tasks = await readFile(join(root, "..", "..", "tasks/pi.toml"), "utf8");
     const section = tasks.split(/^\[/m).find(block => block.startsWith('"setup:pi"]'));
     assert(section, "tasks/pi.toml must define setup:pi");
-    assert.match(section, /^depends = \["pi:build"\]$/m);
+    assert.match(section, /^depends = \["pi:build", "python:deps"\]$/m);
     assert.match(section, /^raw_args = true$/m);
     assert.match(section, /^run = "node packages\/pi\/scripts\/setup-pi\.mjs"$/m);
   });

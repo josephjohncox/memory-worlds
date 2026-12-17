@@ -13,7 +13,15 @@ from pydantic import ValidationError
 
 from memory_worlds.errors import Conflict, MemoryError
 from memory_worlds.setup_cli import plan_setup, validate_setup
-from memory_worlds.setup_config import SetupConfig, config_bytes, load_config, save_config
+from memory_worlds.setup_config import (
+    SetupConfig,
+    config_bytes,
+    default_config_path,
+    default_data_dir,
+    default_state_dir,
+    load_config,
+    save_config,
+)
 from memory_worlds.setup_files import (
     ensure_private_dir,
     load_state,
@@ -68,11 +76,42 @@ def test_offline_roundtrip_and_plan_do_not_initialize_or_contact_provider(tmp_pa
 
 def test_omitted_directories_use_the_instance_without_provisioning(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     values = configuration(tmp_path).model_dump(exclude={"data_dir", "state_dir"})
     config = SetupConfig.model_validate(values | {"instance": "isolated"})
     assert config.data_dir == tmp_path / ".local/share/memory-worlds/isolated"
     assert config.state_dir == tmp_path / ".local/state/memory-worlds/isolated"
     assert not config.data_dir.exists() and not config.state_dir.exists()
+
+
+@pytest.mark.parametrize("configured", [None, "", "relative/xdg"])
+def test_unusable_xdg_roots_use_the_standard_home_roots(tmp_path, monkeypatch, configured):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        if configured is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, configured)
+    assert default_config_path() == tmp_path / ".config/memory-worlds/setup.toml"
+    assert default_data_dir("one") == tmp_path / ".local/share/memory-worlds/one"
+    assert default_state_dir("one") == tmp_path / ".local/state/memory-worlds/one"
+
+
+def test_absolute_xdg_roots_select_each_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "c"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "d"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "s"))
+    assert default_config_path() == tmp_path / "c/memory-worlds/setup.toml"
+    values = configuration(tmp_path).model_dump(exclude={"data_dir", "state_dir"})
+    config = SetupConfig.model_validate(values | {"instance": "isolated"})
+    assert config.data_dir == tmp_path / "d/memory-worlds/isolated"
+    assert config.state_dir == tmp_path / "s/memory-worlds/isolated"
+    explicit = SetupConfig.model_validate(
+        values | {"data_dir": tmp_path / "mine", "state_dir": tmp_path / "private"}
+    )
+    assert explicit.data_dir == tmp_path / "mine" and explicit.state_dir == tmp_path / "private"
 
 
 def test_invalid_instance_with_omitted_directories_is_a_validation_error(tmp_path):
